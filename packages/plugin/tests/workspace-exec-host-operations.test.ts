@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, statfs, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -658,6 +658,8 @@ describe('exec-host workspace operations', () => {
   it('does not write a chunk into a temp file swapped after lstat', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-exec-upload-swap-'))
     try {
+      const replacementPath = join(root, 'replacement.txt')
+      await writeFile(replacementPath, 'replacement')
       let swapped = false
       let tempPath = ''
       const client = new ExecHostWorkspaceClient(() => createFakeExecHostRegistry(process.platform, {
@@ -665,7 +667,7 @@ describe('exec-host workspace operations', () => {
           if (swapped || path !== tempPath || (flags & (fsConstants.O_CREAT ?? 0)) !== 0) return
           swapped = true
           unlinkSync(tempPath)
-          writeFileSync(tempPath, 'replacement')
+          renameSync(replacementPath, tempPath)
         },
       }))
       const host = new WorkspaceUploadHost(
@@ -702,13 +704,15 @@ describe('exec-host workspace operations', () => {
   it('does not publish a temp file swapped before the commit hard link', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-exec-commit-swap-'))
     try {
+      const swapSource = join(root, 'swap-source.txt')
+      await writeFile(swapSource, 'swapped-content')
       let swapped = false
       const client = new ExecHostWorkspaceClient(() => createFakeExecHostRegistry(process.platform, {
         onLink: (existingPath, targetPath) => {
           if (swapped || !targetPath.endsWith('final.txt')) return
           swapped = true
           unlinkSync(existingPath)
-          writeFileSync(existingPath, 'swapped-content')
+          renameSync(swapSource, existingPath)
         },
       }))
       const host = new WorkspaceUploadHost(
@@ -745,6 +749,8 @@ describe('exec-host workspace operations', () => {
   it('does not delete a temp path replaced after upload begin fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-exec-begin-replaced-'))
     try {
+      const substitute = join(root, 'substitute.txt')
+      await writeFile(substitute, 'other-owner')
       let replaced = false
       const client = new ExecHostWorkspaceClient(() => createFakeExecHostRegistry(process.platform, {
         statfs: async (path: string) => {
@@ -754,7 +760,7 @@ describe('exec-host workspace operations', () => {
             if (tempName !== undefined) {
               const tempPath = join(root, tempName)
               unlinkSync(tempPath)
-              writeFileSync(tempPath, 'other-owner')
+              renameSync(substitute, tempPath)
             }
             throw Object.assign(new Error('statfs failed'), { code: 'EIO' })
           }
