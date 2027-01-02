@@ -838,7 +838,7 @@ importers:
   packages/tui:
     dependencies:
       ds-harness-remote:
-        specifier: workspace:0.7.0
+        specifier: workspace:0.7.1
         version: link:../plugin
 
   packages/tui-plugin:

@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0",
+  "version": "0.7.1",
   "author": "liguobao <lgb835485368@gmail.com>",
   "license": "MIT",
   "homepage": "https://github.com/liguobao/ds-harness-remote#readme",
@@ -39,6 +39,6 @@
     }
   },
   "dependencies": {
-    "ds-harness-remote": "workspace:0.7.0"
+    "ds-harness-remote": "workspace:0.7.1"
   }
 }
