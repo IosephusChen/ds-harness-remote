@@ -24,6 +24,10 @@ export const hiveKey = z.string().min(1).max(256)
 export const hiveSessionKey = z.union([hiveKey, z.string().max(293).regex(/^(claude|acp:[a-zA-Z0-9_-]{1,32})\/.{1,256}$/)])
 export const hiveFolder = z.string().min(1).max(4096)
 const lang = z.string().max(32).optional()
+// DSH Go sends a history window hint on linked open/attach. Remote currently
+// serves its bounded feed instead of slicing by turns; accept the additive
+// hint so newer clients stay compatible without changing the view shape.
+const historyTurnsHint = z.number().int().positive().optional()
 // Go echoes the option id from permission.request. Older clients send only
 // the kind. Never pass a client-supplied option id to an ACP process.
 const onceDecision = z.discriminatedUnion('kind', [
@@ -40,7 +44,8 @@ export const hiveRequest = z.discriminatedUnion('op', [
   z.object({ op: z.literal('preview'), backend: agentId, sessionId: hiveKey, cwd: hiveFolder.optional(),
     limit: z.number().int().positive().optional() }).strict(),
   z.object({ op: z.literal('frames'), node: nodeName, frames: z.unknown() }).strict(),
-  z.object({ op: z.literal('open'), backend: agentId, lang, mode: directMode.optional(), feed: z.literal(true), target: z.discriminatedUnion('kind', [
+  z.object({ op: z.literal('open'), backend: agentId, lang, mode: directMode.optional(), feed: z.literal(true),
+    historyTurns: historyTurnsHint, target: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('create'), cwd: hiveFolder.optional() }).strict(),
     z.object({ kind: z.literal('resume'), sessionId: hiveKey, cwd: hiveFolder.optional() }).strict(),
   ]) }).strict(),
@@ -50,7 +55,7 @@ export const hiveRequest = z.discriminatedUnion('op', [
     refresh: z.boolean().optional(), lang }).strict(),
   z.object({ op: z.literal('model'), key: hiveSessionKey, model: z.string().min(1).max(256) }).strict(),
   z.object({ op: z.literal('effort'), key: hiveSessionKey, effort: z.string().min(1).max(128).nullable() }).strict(),
-  z.object({ op: z.literal('attach'), key: hiveSessionKey, feed: z.literal(true) }).strict(),
+  z.object({ op: z.literal('attach'), key: hiveSessionKey, feed: z.literal(true), historyTurns: historyTurnsHint }).strict(),
   z.object({ op: z.literal('close'), key: hiveSessionKey }).strict(),
   z.object({ op: z.literal('submit'), key: hiveSessionKey, placement: z.literal('turn').optional(),
     input: z.object({ text: z.string().min(1).max(64 * 1024), clientMessageId: hiveKey }).strict() }).strict(),

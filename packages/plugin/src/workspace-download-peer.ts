@@ -35,6 +35,7 @@ type FileIdentity = z.infer<typeof fileIdentity>
 type Download = {
   args: { workspaceFileScopeId: string; path: string }
   file: FileIdentity
+  read: ReadFile
   pdf?: Uint8Array
   timer?: NodeJS.Timeout
   index: number
@@ -56,9 +57,11 @@ export class WorkspaceDownloadPeer {
     private readonly render?: (office: 'officeKit' | 'officeToPdf', args: Download['args']) => Promise<TypertRpcResult>,
   ) {}
 
-  async open(input: unknown) {
+  async open(input: unknown, acpRead?: ReadFile) {
     if (this.closed) throw new RpcError('TRANSPORT_CLOSED', 'The download connection is closed.')
-    const { sessionId, path, chunkBytes, window, office } = workspaceDownloadOpenSchema.parse(input)
+    const { sessionId, path, chunkBytes, window, office, acp } = workspaceDownloadOpenSchema.parse(input)
+    const read = acp ? acpRead : this.read
+    if (!read || (acp && office)) throw new RpcError('FEATURE_NOT_SUPPORTED', 'ACP file download unavailable.')
     this.prune()
     if (this.opening + this.active.size >= MAX_ACTIVE_TRANSFERS_PER_DIRECTION) {
       throw new RpcError('RATE_LIMITED', 'Too many workspace downloads are active.')
@@ -66,7 +69,7 @@ export class WorkspaceDownloadPeer {
     const args = { workspaceFileScopeId: sessionId, path }
     this.opening += 1
     try {
-      const file = fileIdentity.parse(unwrap(await this.read('stat', args)))
+      const file = fileIdentity.parse(unwrap(await read('stat', args)))
       let pdf: Uint8Array | undefined
       let metadata: z.infer<typeof workspaceOfficeMetadataSchema> | undefined
       if (office) {
@@ -86,7 +89,7 @@ export class WorkspaceDownloadPeer {
       const transferId = randomUUID()
       if (totalBytes > 0) {
         const download: Download = {
-          args, file, pdf, index: 0, chunkBytes: chunkBytes ?? HARNESS_API_TRANSFER_CHUNK_BYTES, touchedAt: Date.now(),
+          args, file, read, pdf, index: 0, chunkBytes: chunkBytes ?? HARNESS_API_TRANSFER_CHUNK_BYTES, touchedAt: Date.now(),
           window: window ?? 1, pending: 0, tail: Promise.resolve(),
         }
         this.active.set(transferId, download)
@@ -100,7 +103,7 @@ export class WorkspaceDownloadPeer {
   }
 
   private async readWindow(download: Download, offset: number, length: number) {
-    const chunk = fileChunk.parse(unwrap(await this.read('readBytes', { ...download.args, range: { offset, length } })))
+    const chunk = fileChunk.parse(unwrap(await download.read('readBytes', { ...download.args, range: { offset, length } })))
     if (!sameFile(download.file, chunk) || chunk.offset !== offset || chunk.data.byteLength !== length
       || chunk.eof !== (offset + length === download.file.bytes)) throw changedFile()
     return chunk.data
@@ -153,7 +156,7 @@ export class WorkspaceDownloadPeer {
           data = block
         }
       }
-      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await this.read('stat', download.args))))) {
+      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await download.read('stat', download.args))))) {
         throw changedFile()
       }
       this.checkSize(total)

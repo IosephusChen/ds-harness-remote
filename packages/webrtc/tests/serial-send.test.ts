@@ -114,6 +114,16 @@ describe('Relay backpressure and ordered encrypted sending', () => {
     })).rejects.toThrow(/Relay consumer is too slow or disconnected/)
   })
 
+  it('shares the burst budget across download and ordinary Relay frames', async () => {
+    let now = 0
+    const pacer = new RelaySendPacer({ burstBytes: 100, bytesPerSecond: 100, now: () => now, sleep: async ms => { now += ms } })
+    await pacer.consume(100)
+    await pacer.consume(100, undefined, 200)
+    expect(now).toBe(500)
+    await pacer.consume(100)
+    expect(now).toBe(1500)
+  })
+
   it('paces Relay sends smoothly above burst capacity and aborts immediately on close or liveness loss', async () => {
     let clock = 0
     const sleeps: number[] = []

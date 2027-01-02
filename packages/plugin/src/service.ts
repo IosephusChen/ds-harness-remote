@@ -1,6 +1,6 @@
 import { agentShareRouter } from './agent-share.js'
 import { PluginStreamPeer } from './plugin-stream.js'
-import { ACP_FORK_MESSAGE_CAPABILITY, ACP_SESSION_TOOLS_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY, workspaceUploadRelayMaxCapability } from '@ds-harness-remote/protocol'
+import { ACP_FORK_MESSAGE_CAPABILITY, ACP_SESSION_TOOLS_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY, REMOTE_SESSION_LIST_SCOPE_CAPABILITY, REMOTE_SESSION_LIST_PAGINATION_CAPABILITY, workspaceUploadRelayMaxCapability } from '@ds-harness-remote/protocol'
 import { DshWebLanPeer } from './dsh-web-lan.js'
 import { DshWebPeer, type DshWebRuntime } from './dsh-web-host.js'
 import { HostAttentionTracker } from './attention-tracker.js'
@@ -177,6 +177,7 @@ export class HostPluginRuntime {
         const scopes = this.resolveWorkspaceFileScopes?.()
         return scopes === undefined ? Promise.resolve(undefined) : scopes.scopeOf(sessionId, signal)
       },
+      () => this.harnessVersion,
     )
   }
 
@@ -219,7 +220,10 @@ export class HostPluginRuntime {
       ?? readArchivedSessionIdsSafe(() => transferServices?.().workspaces?.archivedSessionIds)
     )
     this.sessionListCache = localGateway?.supportsCarrier === true
-      ? new HostSessionListCache(localGateway, { readArchivedSessionIds: this.readArchivedSessionIds })
+      ? new HostSessionListCache(localGateway, {
+          readArchivedSessionIds: this.readArchivedSessionIds,
+          readWorkspaceRegistry: () => transferServices?.().workspaces,
+        })
       : undefined
     const lookupHarnessSessionRoot = this.sessionListCache === undefined
       ? undefined
@@ -1031,6 +1035,7 @@ export class HostPluginRuntime {
     if (!result.ok && result.error.code === 'gateway/arguments-invalid') {
       if (Array.isArray(this.readArchivedSessionIds())) {
         capabilities.push(REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY)
+        if (this.sessionListCache?.supportsScope()) capabilities.push(REMOTE_SESSION_LIST_SCOPE_CAPABILITY, REMOTE_SESSION_LIST_PAGINATION_CAPABILITY)
       }
       if (isLiveSessionEventsHarnessVersion(this.harnessVersion) && await this.probeLiveSessionEvents(gateway)) {
         capabilities.push(REMOTE_SESSION_EVENTS_CAPABILITY)

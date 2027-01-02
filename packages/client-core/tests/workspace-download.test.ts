@@ -118,18 +118,19 @@ describe('workspace download client', () => {
 })
 
 it('bounds prefetch by completed writes and drains on leaving a direct path', async () => {
-  await runScenarios(['LAN', 'P2P', 'Relay', 'TURN', 'legacy', 'switch', 'cancel', 'mismatch'].map(name => ({ name, run: async () => {
-    const step = HARNESS_API_TRANSFER_CHUNK_BYTES
+  await runScenarios(['LAN', 'P2P', 'Relay', 'TURN', 'legacy', 'switch', 'switchLarge', 'unknown', 'cancel', 'mismatch'].map(name => ({ name, run: async () => {
+    const large = name === 'switchLarge'
+    const step = large ? 4 * mib : HARNESS_API_TRANSFER_CHUNK_BYTES
     const totalBytes = 6 * step + 1
     const abort = new AbortController()
-    let mode = ['Relay', 'TURN', 'LAN'].includes(name) ? name : 'P2P'
-    const width = ['legacy', 'Relay', 'TURN'].includes(name) ? 1 : 4
+    let mode = ['Relay', 'TURN', 'LAN'].includes(name) ? name : name === 'unknown' ? 'Disconnected' : 'P2P'
+    const width = ['legacy', 'unknown'].includes(name) ? 1 : ['Relay', 'TURN'].includes(name) ? 2 : 4
     const reads: number[] = []
     const writes: number[] = []
     const rpc = vi.fn(async (method: string, params: { window?: number; index: number }) => {
       if (method === 'workspace.download.open') {
-        expect(params.window).toBe(width === 4 ? 4 : undefined)
-        return { transferId, totalBytes, ...(name !== 'mismatch' && params.window && { window: params.window }) }
+        expect(params.window).toBe(width > 1 ? 4 : undefined)
+        return { transferId, totalBytes, ...(large && { chunkBytes: step }), ...(name !== 'mismatch' && params.window && { window: params.window }) }
       }
       if (method === 'workspace.download.close') return {}
       const index = params.index
@@ -138,15 +139,15 @@ it('bounds prefetch by completed writes and drains on leaving a direct path', as
       data[0] = index
       return { kind: 'workspace.binary.chunk', transferId, index, data }
     })
-    const downloads = new WorkspaceDownloads({ rpc, getStats: () => ({ mode }) } as unknown as RemoteClientCore,
-      [WORKSPACE_DOWNLOAD_CAPABILITY, ...(name === 'legacy' ? [] : [WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY])])
+    const downloads = new WorkspaceDownloads({ rpc, getStats: () => ({ mode }), largeMessagesNegotiated: large } as unknown as RemoteClientCore,
+      [WORKSPACE_DOWNLOAD_CAPABILITY, ...(large ? ['workspace.download.chunk.4m.v1', MEMBER_RELAY_UPLOAD_CAPABILITY] : []), ...(name === 'legacy' ? [] : [WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY])])
     const result = downloads.stream({ ...request, signal: abort.signal }, async (data, offset) => {
       await Promise.resolve()
-      const expected = name === 'switch' ? Math.max(4, writes.length + 1) : writes.length + width
+      const expected = name.startsWith('switch') ? Math.max(4, writes.length + (large ? 1 : 2)) : writes.length + width
       expect(reads.length).toBe(Math.min(7, expected))
       expect(offset).toBe(writes.length * step)
       writes.push(data[0]!)
-      if (name === 'switch') mode = 'Relay'
+      if (name.startsWith('switch')) mode = 'Relay'
       if (name === 'cancel') abort.abort()
     })
     if (name === 'mismatch') {
@@ -161,6 +162,28 @@ it('bounds prefetch by completed writes and drains on leaving a direct path', as
       expect(writes).toEqual([0, 1, 2, 3, 4, 5, 6])
     }
     expect(rpc.mock.calls.at(-1)?.[0]).toBe('workspace.download.close')
+  } })))
+})
+
+it('batches large relayed downloads only when the peer accepts a read window', async () => {
+  await runScenarios(['TURN', 'Relay', 'legacy', 'small'].map(name => ({ name, run: async () => {
+    const expectedBytes = name === 'small' ? mib : 4 * mib
+    const chunkBytes = name === 'legacy' || name === 'small' ? mib : 2 * mib
+    const window = name === 'legacy' ? undefined : 4
+    const rpc = vi.fn(async (method: string, params: { index: number }) => {
+      if (method === 'workspace.download.open') {
+        expect(params).toMatchObject({ chunkBytes })
+        return { transferId, totalBytes: expectedBytes, chunkBytes, window }
+      }
+      if (method === 'workspace.download.close') return {}
+      return { kind: 'workspace.binary.chunk', transferId, index: params.index, data: new Uint8Array(chunkBytes) }
+    })
+    const downloads = new WorkspaceDownloads({ rpc, getStats: () => ({ mode: name === 'TURN' ? 'TURN' : 'Relay' }), largeMessagesNegotiated: true } as unknown as RemoteClientCore,
+      [WORKSPACE_DOWNLOAD_CAPABILITY, 'workspace.download.chunk.1m.v1', 'workspace.download.chunk.2m.v1', 'workspace.download.chunk.4m.v1',
+        ...(window ? [WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY] : [])])
+    const write = vi.fn()
+    await downloads.stream({ ...request, expectedBytes }, write)
+    expect(write).toHaveBeenCalledTimes(expectedBytes / chunkBytes)
   } })))
 })
 

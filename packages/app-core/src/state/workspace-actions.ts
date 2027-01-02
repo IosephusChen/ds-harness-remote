@@ -125,6 +125,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
         await connection.refreshBackends()
         if (!current()) return
         let catalog: { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] }
+        let activeCatalogPartial = false
         let archivedSessionIds: string[] | undefined
         let pinnedSessionIds: string[] | undefined
         const filterOpts = catalogOptions()
@@ -132,6 +133,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
           case 'harness': {
             const proxy = scope.bind(() => connection.requireProxy())
             const [workspaces, sessions] = await Promise.all([proxy.workspaceList(), proxy.sessionList()])
+            activeCatalogPartial = proxy.sessionListIncomplete?.() ?? false
             catalog = { workspaces: workspaces.items, sessions }
             archivedSessionIds = workspaces.archivedSessionIds
             pinnedSessionIds = workspaces.pinnedSessionIds
@@ -223,6 +225,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
             copilotAvailable: connection.hasCopilot(),
             customAcpBackends: connection.customAcpBackends?.() ?? [],
             workspaces: [...state.workspaces.filter(item => (item.backend ?? 'harness') !== backend), ...catalog.workspaces],
+            ...(backend === 'harness' ? { activeCatalogPartial } : {}),
             sessions: backend === 'harness'
               ? mergeHarnessActiveSessions(state.sessions, catalog.sessions, nextArchived)
               : [...state.sessions.filter(item => (item.backend ?? 'harness') !== backend), ...catalog.sessions],

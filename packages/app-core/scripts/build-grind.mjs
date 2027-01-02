@@ -28,8 +28,8 @@ const client = (await read('lib/client.js'))
   .replaceAll('On this computer (free)', 'On this device (free)')
   .replaceAll('资料只存在这台电脑上。', '资料会传到已连接的电脑上。')
   .replaceAll('Your files stay on this computer.', 'Files are sent to the connected computer.')
-  .replaceAll('拍的照片，文件夹也行，可以直接拖进来', '照片\\n单份最多 32\u00a0MiB')
-  .replaceAll('photos or a whole folder. You can also drop them here', 'photos.\\nUp to 32\u00a0MiB per upload')
+  .replaceAll('拍的照片，文件夹也行，可以直接拖进来', '照片\\nEPUB、Markdown、txt 单份最多 20\u00a0MiB，其他资料最多 32\u00a0MiB')
+  .replaceAll('photos or a whole folder. You can also drop them here', 'photos.\\nUp to 20\u00a0MiB for EPUB, Markdown and text, 32\u00a0MiB otherwise')
 // Reuse the very same pronunciation transform as speak(), even when the
 // upstream minifier renames it. Reject ambiguous or changed factory shapes.
 const voiceFactory = 'return{silent:!1,speak('
@@ -39,7 +39,7 @@ const [, , , normalize, pronounce] = transforms[0]
 const adapted = client.replace(voiceFactory, `return{silent:!1,prepare:lines=>globalThis.speechSynthesis?.grindPrepare?.(${normalize}?lines.map(line=>${pronounce}(line)):lines),speak(`)
 // Scope the storage facade to the published client, never enable WebView DOM storage.
 const script = outputFiles[0].text + '\n;((localStorage)=>{\n' + adapted + '\n})(window.grindStorage)'
-const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'">
 <style>${katexCss}
 html,body,#root{height:100%;margin:0;overflow:hidden;font:15px system-ui,sans-serif}*{box-sizing:border-box}

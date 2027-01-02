@@ -2368,7 +2368,7 @@ var require_websocket = __commonJS({
     var net2 = __require("net");
     var querystring = __require("querystring");
     var tls3 = __require("tls");
-    var { randomBytes: randomBytes19, createHash: createHash11 } = __require("crypto");
+    var { randomBytes: randomBytes19, createHash: createHash12 } = __require("crypto");
     var { Duplex, Readable: Readable3 } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -3075,7 +3075,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash11("sha1").update(key + GUID).digest("base64");
+        const digest = createHash12("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -3460,7 +3460,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter4 = __require("events");
     var http2 = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash11 } = __require("crypto");
+    var { createHash: createHash12 } = __require("crypto");
     var extension3 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -3774,7 +3774,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash11("sha1").update(key + GUID).digest("base64");
+        const digest = createHash12("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -66177,6 +66177,7 @@ var controlCapabilities = [
   ATTENTION_SIGNAL_CAPABILITY,
   PUSH_WAKE_CAPABILITY
 ];
+var ACP_DOWNLOAD_CAPABILITY = "workspace.download.acp.v1";
 var CODEX_DOWNLOAD_CAPABILITY = "workspace.download.codex.v1";
 var WORKSPACE_DOWNLOAD_CAPABILITY = "workspace.download.binary.v1";
 var WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = "workspace.download.office.v1";
@@ -66193,6 +66194,7 @@ var workspaceDownloadFileSchema = external_exports.object({
   path: external_exports.string().min(1).max(4096).refine((path) => !path.includes("\0"))
 }).strict();
 var workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
+  acp: external_exports.literal(true).optional(),
   chunkBytes: external_exports.union([external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES), external_exports.literal(WORKSPACE_DOWNLOAD_2M_BYTES), external_exports.literal(WORKSPACE_DOWNLOAD_4M_BYTES)]).optional(),
   window: external_exports.literal(WORKSPACE_DOWNLOAD_WINDOW).optional(),
   office: external_exports.enum(["officeKit", "officeToPdf"]).optional()
@@ -66275,6 +66277,11 @@ var pluginHttpCallSchema = external_exports.object({
 var REMOTE_COMPACTION_CAPABILITY = "remote.compaction.async.v1";
 var REMOTE_SESSION_EVENTS_CAPABILITY = "remote.session.events.v1";
 var REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY = "remote.session.list.archive-filter.v1";
+var REMOTE_SESSION_LIST_SCOPE_CAPABILITY = "remote.session.list.scope.v1";
+var REMOTE_SESSION_LIST_PAGINATION_CAPABILITY = "remote.session.list.pagination.v1";
+var SESSION_LIST_CURSOR_MAX_LENGTH = 128;
+var SESSION_LIST_ROW_BUDGET = 2048;
+var SESSION_LIST_SCOPE_BYTES = 2 * 1024 * 1024;
 var sessionListArchivedFilters = ["active", "archived", "all"];
 var rpcMethodSchema = external_exports.enum(rpcMethods);
 var messageTypeSchema = external_exports.enum(messageTypes);
@@ -69411,7 +69418,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     mapToCurve: "function"
   });
   const { prehash } = eddsaOpts;
-  const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
+  const { BASE: BASE2, Fp: Fp2, Fn: Fn2 } = Point;
   const randomBytes19 = eddsaOpts.randomBytes || randomBytes2;
   const adjustScalarBytes3 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
   const domain2 = eddsaOpts.domain || ((data2, ctx, phflag) => {
@@ -69434,7 +69441,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
   }
   function getExtendedPublicKey(secretKey2) {
     const { head, prefix, scalar } = getPrivateScalar(secretKey2);
-    const point = BASE.multiply(scalar);
+    const point = BASE2.multiply(scalar);
     const pointBytes = point.toBytes();
     return { head, prefix, scalar, point, pointBytes };
   }
@@ -69451,7 +69458,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
       msg = prehash(msg);
     const { prefix, scalar, pointBytes } = getExtendedPublicKey(secretKey2);
     const r = hashDomainToScalar(options.context, prefix, msg);
-    const R = BASE.multiply(r).toBytes();
+    const R = BASE2.multiply(r).toBytes();
     const k = hashDomainToScalar(options.context, R, pointBytes, msg);
     const s = Fn2.create(r + k * scalar);
     if (!Fn2.isValid(s))
@@ -69477,7 +69484,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     try {
       A = Point.fromBytes(publicKey, zip215);
       R = Point.fromBytes(r, zip215);
-      SB = BASE.multiplyUnsafe(s);
+      SB = BASE2.multiplyUnsafe(s);
     } catch (error62) {
       return false;
     }
@@ -78107,7 +78114,7 @@ function parseIpv6(value) {
 }
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.0";
+var PLUGIN_VERSION = "0.7.1";
 
 // packages/plugin/src/server-api.ts
 var TERMINAL_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
@@ -80825,7 +80832,7 @@ var RelaySendPacer = class {
     for (const wake of pending)
       wake();
   }
-  async consume(bytes, isAlive) {
+  async consume(bytes, isAlive, rate = this.bytesPerSecond) {
     const assertAlive = () => {
       if (this.closed || isAlive !== void 0 && !isAlive()) {
         throw new Error("Relay transport closed");
@@ -80839,13 +80846,13 @@ var RelaySendPacer = class {
       const current = this.now();
       const elapsedMs = Math.max(0, current - this.lastRefillAt);
       this.lastRefillAt = current;
-      this.tokens = Math.min(this.burstBytes, this.tokens + elapsedMs * this.bytesPerSecond / 1e3);
+      this.tokens = Math.min(this.burstBytes, this.tokens + elapsedMs * rate / 1e3);
     };
     refill();
     const target3 = Math.min(cost, this.burstBytes);
     while (this.tokens < target3) {
       const deficit = target3 - this.tokens;
-      const waitMs = Math.max(1, Math.ceil(deficit / this.bytesPerSecond * 1e3));
+      const waitMs = Math.max(1, Math.ceil(deficit / rate * 1e3));
       if (this.customSleep !== void 0) {
         await this.customSleep(waitMs);
       } else {
@@ -83960,19 +83967,21 @@ var WorkspaceDownloads = class {
   member;
   maxUploadBytes;
   chunkBytes;
-  direct2m;
+  supports2m;
   direct4m;
+  acpBinary;
   codexBinary;
   constructor(client, capabilities, openLan) {
     this.client = client;
     if (capabilities.includes(LAN_DOWNLOAD_CAPABILITY))
       this.openLan = openLan;
     this.direct4m = capabilities.includes(WORKSPACE_DOWNLOAD_4M_CAPABILITY);
-    this.direct2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY);
+    this.supports2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY);
     this.windowed = capabilities.includes(WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY);
     this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY);
     this.maxUploadBytes = parseWorkspaceUploadRelayMaxBytes(capabilities);
     this.binary = capabilities.includes(WORKSPACE_DOWNLOAD_CAPABILITY);
+    this.acpBinary = this.binary && capabilities.includes(ACP_DOWNLOAD_CAPABILITY);
     this.codexBinary = this.binary && capabilities.includes(CODEX_DOWNLOAD_CAPABILITY);
     this.office = this.binary && capabilities.includes(WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);
     if (capabilities.includes(WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY))
@@ -83992,7 +84001,7 @@ var WorkspaceDownloads = class {
     return { ...metadata, bytes: pdf.byteLength, data: pdf, offset: 0, eof: true };
   }
   async stream(request2, write3, render) {
-    if (!this.binary || render && !this.office)
+    if (!this.binary || request2.acp && (!this.acpBinary || render) || render && !this.office)
       throw new RemoteGatewayError("FEATURE_NOT_SUPPORTED", "Download unavailable.");
     const { sessionId, path, signal, maxBytes: maxBytes2, expectedBytes } = request2;
     const check2 = (total) => {
@@ -84007,19 +84016,25 @@ var WorkspaceDownloads = class {
         throw new RemoteGatewayError("WORKSPACE_CHANGED", "File size changed.");
     };
     check2(expectedBytes ?? 0);
-    const direct = () => {
+    const width = () => {
       const mode2 = this.client.getStats().mode;
-      return mode2 === "LAN" || mode2 === "P2P";
+      if (mode2 === "LAN" || mode2 === "P2P")
+        return WORKSPACE_DOWNLOAD_WINDOW;
+      return mode2 === "Relay" || mode2 === "TURN" ? 2 : 1;
     };
-    const window2 = this.windowed && direct() ? WORKSPACE_DOWNLOAD_WINDOW : void 0;
+    const initialWidth = width();
+    const window2 = this.windowed && initialWidth > 1 ? WORKSPACE_DOWNLOAD_WINDOW : void 0;
+    const direct = initialWidth === WORKSPACE_DOWNLOAD_WINDOW;
     let requestedBytes = this.chunkBytes;
-    if (direct() && this.direct2m)
+    if (this.supports2m && (direct || window2 && (expectedBytes ?? 0) >= 2 * WORKSPACE_DOWNLOAD_2M_BYTES)) {
       requestedBytes = WORKSPACE_DOWNLOAD_2M_BYTES;
-    if (direct() && this.direct4m && this.client.largeMessagesNegotiated)
+    }
+    if (direct && this.direct4m && this.client.largeMessagesNegotiated)
       requestedBytes = WORKSPACE_DOWNLOAD_4M_BYTES;
     const opened = await this.client.rpc("workspace.download.open", {
       sessionId,
       path,
+      ...request2.acp && { acp: true },
       ...window2 && { window: window2 },
       ...requestedBytes && { chunkBytes: requestedBytes },
       ...render && { office: render.office }
@@ -84051,7 +84066,8 @@ var WorkspaceDownloads = class {
       let next = 0;
       for (let offset2 = 0, index = 0; offset2 < totalBytes; index += 1) {
         check2(totalBytes);
-        const capacity = window2 && direct() ? window2 : 1;
+        const currentWidth = width();
+        const capacity = !window2 || currentWidth === 2 && step > WORKSPACE_DOWNLOAD_2M_BYTES ? 1 : currentWidth;
         while (pending.length < capacity && next * step < totalBytes)
           pending.push(fetchChunk(next++));
         const result = await pending.shift();
@@ -107438,9 +107454,11 @@ var WorkspaceDownloadPeer = class {
   active = /* @__PURE__ */ new Map();
   opening = 0;
   closed = false;
-  async open(input4) {
+  async open(input4, acpRead) {
     if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "The download connection is closed.");
-    const { sessionId, path, chunkBytes: chunkBytes2, window: window2, office } = workspaceDownloadOpenSchema.parse(input4);
+    const { sessionId, path, chunkBytes: chunkBytes2, window: window2, office, acp } = workspaceDownloadOpenSchema.parse(input4);
+    const read = acp ? acpRead : this.read;
+    if (!read || acp && office) throw new RpcError("FEATURE_NOT_SUPPORTED", "ACP file download unavailable.");
     this.prune();
     if (this.opening + this.active.size >= MAX_ACTIVE_TRANSFERS_PER_DIRECTION) {
       throw new RpcError("RATE_LIMITED", "Too many workspace downloads are active.");
@@ -107448,7 +107466,7 @@ var WorkspaceDownloadPeer = class {
     const args = { workspaceFileScopeId: sessionId, path };
     this.opening += 1;
     try {
-      const file2 = fileIdentity.parse(unwrap(await this.read("stat", args)));
+      const file2 = fileIdentity.parse(unwrap(await read("stat", args)));
       let pdf;
       let metadata;
       if (office) {
@@ -107470,6 +107488,7 @@ var WorkspaceDownloadPeer = class {
         const download = {
           args,
           file: file2,
+          read,
           pdf,
           index: 0,
           chunkBytes: chunkBytes2 ?? HARNESS_API_TRANSFER_CHUNK_BYTES,
@@ -107487,7 +107506,7 @@ var WorkspaceDownloadPeer = class {
     }
   }
   async readWindow(download, offset2, length) {
-    const chunk2 = fileChunk.parse(unwrap(await this.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
+    const chunk2 = fileChunk.parse(unwrap(await download.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
     if (!sameFile(download.file, chunk2) || chunk2.offset !== offset2 || chunk2.data.byteLength !== length || chunk2.eof !== (offset2 + length === download.file.bytes)) throw changedFile();
     return chunk2.data;
   }
@@ -107536,7 +107555,7 @@ var WorkspaceDownloadPeer = class {
           data2 = block;
         }
       }
-      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await this.read("stat", download.args))))) {
+      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await download.read("stat", download.args))))) {
         throw changedFile();
       }
       this.checkSize(total);
@@ -112758,7 +112777,8 @@ function buildCandidateBinaryPaths(id7, platform3, env, home, resolvedPrefix) {
       case "opencode":
         candidates.push(
           pJoin(home, ".opencode", "bin", "opencode.exe"),
-          pJoin(localAppData, "opencode", "bin", "opencode.exe")
+          pJoin(localAppData, "opencode", "bin", "opencode.exe"),
+          pJoin(localAppData, "Programs", "ai.opencode.desktop", "opencode-cli.exe")
         );
         for (const dir of npmBinDirs) {
           candidates.push(pJoin(dir, "opencode.exe"), pJoin(dir, "opencode.cmd"));
@@ -112819,6 +112839,14 @@ function buildCandidateBinaryPaths(id7, platform3, env, home, resolvedPrefix) {
           pJoin(home, ".opencode", "bin", "opencode"),
           pJoin(home, ".local", "bin", "opencode")
         );
+        if (platform3 === "darwin") {
+          candidates.push(
+            "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+            pJoin(home, "Applications", "OpenCode.app", "Contents", "Resources", "opencode-cli")
+          );
+        } else if (platform3 === "linux") {
+          candidates.push("/usr/share/opencode/opencode-cli");
+        }
         for (const dir of npmBinDirs) {
           candidates.push(pJoin(dir, "opencode"));
         }
@@ -118809,7 +118837,9 @@ var LABEL_FIELDS = /* @__PURE__ */ new Set(["botId", "name", "kind", "via", "cod
 var NUMBER_FIELDS = ["time", "duration", "count", "limit"];
 var object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function compactString(value, limit) {
-  return value.length > limit ? { value: value.slice(0, limit), truncated: true } : { value, truncated: false };
+  if (value.length <= limit) return { value, truncated: false };
+  const end = value.codePointAt(limit - 1) > 65535 ? limit - 1 : limit;
+  return { value: value.slice(0, end), truncated: true };
 }
 function compactPresented(raw) {
   if (!Array.isArray(raw)) return { truncated: false };
@@ -118940,12 +118970,12 @@ function preservedRound(text, budget) {
     budget.remaining -= round.length;
     return { text: round, preserved: true };
   }
-  return { text: text.slice(0, LIMIT) + MARKER, preserved: false };
+  return { text: truncatedPreview(text), preserved: false };
 }
 function summary2(value, budget) {
   const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
   if (text.length <= LIMIT) return text;
-  return preservedRound(text, budget)?.text ?? text.slice(0, LIMIT) + MARKER;
+  return preservedRound(text, budget)?.text ?? truncatedPreview(text);
 }
 function toolValue(value, budget) {
   if (Array.isArray(value)) return value.map((item) => toolValue(item, budget));
@@ -119032,14 +119062,14 @@ function agentBridgeToolEvent(event2) {
   if (!object3(event2.data)) return event2;
   const data2 = { ...event2.data };
   for (const key of ["input", "output", "error"]) {
-    if (typeof data2[key] === "string") data2[key] = bridgePreview(data2[key]);
+    if (typeof data2[key] === "string") data2[key] = truncatedPreview(data2[key]);
   }
   if (Array.isArray(data2.diffs)) {
-    data2.diffs = data2.diffs.map((diff) => object3(diff) && typeof diff.unifiedDiff === "string" ? { ...diff, unifiedDiff: bridgePreview(diff.unifiedDiff) } : diff);
+    data2.diffs = data2.diffs.map((diff) => object3(diff) && typeof diff.unifiedDiff === "string" ? { ...diff, unifiedDiff: truncatedPreview(diff.unifiedDiff) } : diff);
   }
   return { ...event2, data: data2 };
 }
-function bridgePreview(text) {
+function truncatedPreview(text) {
   if (text.length <= LIMIT) return text;
   const end = text.codePointAt(LIMIT - 1) > 65535 ? LIMIT - 1 : LIMIT;
   return text.slice(0, end) + MARKER;
@@ -128570,11 +128600,11 @@ var AcpWorkspaceTools = class {
     if (!ids.length || ids.some((id7) => id7 !== scopedId)) throw new RpcError("PERMISSION_DENIED", "The tool scope does not match the ACP session.");
     return { args };
   }
-  async call(sessionId, backend, endpoint, args) {
+  async call(sessionId, backend, endpoint, args, binary = false) {
     const payload = this.payload(sessionId, backend, args);
     const reservation = endpoint.startsWith("terminal/") ? this.terminal.check(endpoint, payload) : void 0;
     try {
-      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(6e4));
+      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(6e4), binary);
       if (!result) throw new RpcError("METHOD_NOT_ALLOWED", "The ACP workspace tool is unavailable.");
       const checked = reservation ? this.terminal.result(endpoint, payload, result, reservation) : result;
       if (!checked.ok) throw new RpcError(checked.error.code, checked.error.message, checked.error.details);
@@ -131921,6 +131951,12 @@ var AcpPeerBridge = class {
   });
   historyCommits = /* @__PURE__ */ new Map();
   closed = false;
+  async readDownload(endpoint, args) {
+    this.requireOpen();
+    const result = await this.domain.readDownload(this.context.connectionId, this, endpoint, args);
+    this.requireOpen();
+    return result;
+  }
   async call(input4) {
     return this.callDomain(input4, true);
   }
@@ -134046,6 +134082,19 @@ var AcpRemoteGateway = class {
         params: buildAcpApprovalFrameParams(approval.params, requestHandle, sessionId, approval.method)
       });
     }
+  }
+  async readDownload(connectionId, peer, endpoint, args) {
+    const id7 = args.workspaceFileScopeId;
+    const parsed = typeof id7 === "string" && parsePublicSessionId(id7, true);
+    if (!parsed || !this.enabledBackends().includes(parsed.backend) || this.pendingReconfiguration.has(parsed.backend)) {
+      throw new RpcError("ACP_WORKSPACE_UNAVAILABLE", "Invalid ACP file scope.");
+    }
+    const { backend, nativeId: nativeId2 } = parsed;
+    await this.resolveAuthorizedSessionCwd(connectionId, peer, backend, nativeId2);
+    if (this.peers.get(connectionId) !== peer) throw new RpcError("ACP_CONNECTION_CLOSED", "ACP connection closed.");
+    const workspaceFileScopeId = `${backend === "antigravity" ? "acp" : backend}:${nativeId2}`;
+    const value = await this.tools(connectionId).call(nativeId2, backend, `workspaceFiles/${endpoint}`, { ...args, workspaceFileScopeId }, true);
+    return { ok: true, value };
   }
   tools(connectionId) {
     const tools = this.workspaceTools.get(connectionId);
@@ -138563,9 +138612,9 @@ var WorkspaceUploadHost = class {
     if (target3.hostId !== void 0) return this.beginExec(p, { ...target3, hostId: target3.hostId });
     const sourceRoot = target3.root;
     const root2 = await realpath12(sourceRoot);
-    const directory = await stat14(root2);
+    const directory = await stat14(root2, { bigint: true });
     if (!directory.isDirectory()) throw failure4("UPLOAD_WORKSPACE_UNAVAILABLE");
-    const reservation = await this.budget.reserve(root2, directory.dev, p.sessionId, p.totalBytes);
+    const reservation = await this.budget.reserve(root2, Number(directory.dev), p.sessionId, p.totalBytes);
     const temp = join22(root2, `.dsh-upload-${randomUUID23()}.part`);
     let handle;
     try {
@@ -138636,8 +138685,6 @@ var WorkspaceUploadHost = class {
       root: root2,
       sourceRoot: target3.root,
       hostId: target3.hostId,
-      dev: begin.dev,
-      ino: begin.ino,
       temp: begin.temp,
       exec: {
         hostId: target3.hostId,
@@ -138741,9 +138788,11 @@ var WorkspaceUploadHost = class {
     const handle = upload.handle;
     if (handle === void 0) throw failure4("UPLOAD_FAILED");
     await handle.sync();
-    const original = await handle.stat();
-    const temp = await lstat8(upload.temp);
-    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== upload.totalBytes) throw failure4("UPLOAD_WORKSPACE_CHANGED");
+    const original = await handle.stat({ bigint: true });
+    const temp = await lstat8(upload.temp, { bigint: true });
+    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== BigInt(upload.totalBytes)) {
+      throw failure4("UPLOAD_WORKSPACE_CHANGED");
+    }
     const extension3 = extname(upload.name);
     const stem = upload.name.slice(0, upload.name.length - extension3.length);
     for (let suffix = 0; suffix < 1e4; suffix++) {
@@ -138821,7 +138870,7 @@ var WorkspaceUploadHost = class {
       return;
     }
     if (await realpath12(upload.root) !== upload.root) throw failure4("UPLOAD_WORKSPACE_CHANGED");
-    const directory = await stat14(upload.root);
+    const directory = await stat14(upload.root, { bigint: true });
     if (!directory.isDirectory() || directory.dev !== upload.dev || directory.ino !== upload.ino) throw failure4("UPLOAD_WORKSPACE_CHANGED");
   }
   async validateExecRoot(upload) {
@@ -138851,11 +138900,11 @@ var WorkspaceUploadHost = class {
       return;
     }
     if (upload.handle === void 0) return;
-    const original = await upload.handle.stat().catch(() => void 0);
+    const original = await upload.handle.stat({ bigint: true }).catch(() => void 0);
     await upload.handle.close().catch(() => void 0);
     try {
-      const root2 = await lstat8(upload.root);
-      const temp = await lstat8(upload.temp);
+      const root2 = await lstat8(upload.root, { bigint: true });
+      const temp = await lstat8(upload.temp, { bigint: true });
       if (original && root2.isDirectory() && root2.dev === upload.dev && root2.ino === upload.ino && temp.isFile() && temp.dev === original.dev && temp.ino === original.ino) await unlink2(upload.temp);
     } catch {
     }
@@ -138883,6 +138932,18 @@ function decodeChunk(value) {
 }
 function validName(name2) {
   return Buffer.byteLength(name2, "utf8") <= 220 && name2 !== "." && name2 !== ".." && name2.toLowerCase() !== ".git" && !/[/\\\x00-\x1f\x7f<>:"|?*]/u.test(name2) && !/[. ]$/u.test(name2) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(name2) && !name2.startsWith(".dsh-upload-");
+}
+
+// packages/plugin/src/workspace-file-scope.ts
+function workspaceScopeRoots(scope3, sessionId, harnessVersion) {
+  if (scope3 === void 0) return void 0;
+  if (scope3 !== null && typeof scope3 === "object") {
+    if ("roots" in scope3 && Array.isArray(scope3.roots)) return scope3.roots;
+    if (harnessSessionGeneration(harnessVersion) === "v3" && !hasWorkspaceLocation(harnessVersion) && !("roots" in scope3) && "workspaceRoot" in scope3 && scope3.sessionId === sessionId && typeof scope3.workspaceRoot === "string" && scope3.workspaceRoot.length > 0) {
+      return void 0;
+    }
+  }
+  throw workspaceFileFailure("WORKSPACE_UNAVAILABLE", "The workspace is unavailable.", "authority-unavailable");
 }
 
 // packages/plugin/src/workspace-upload-authority.ts
@@ -138916,7 +138977,7 @@ function resolveSessionWorkspaceRoot(gateway, supportsHarnessSessions, codex, ac
 function workspaceUploadRootResolver(gateway, supportsHarnessSessions, codex, acp, lookupHarnessSessionRoot) {
   return resolveSessionWorkspaceRoot(gateway, supportsHarnessSessions, codex, acp, unavailable3, lookupHarnessSessionRoot);
 }
-function resolveSessionWorkspaceTarget(gateway, supportsHarnessSessions, codex, acp, unavailableError = unavailable3, lookupHarnessSessionRoot, lookupScope) {
+function resolveSessionWorkspaceTarget(gateway, supportsHarnessSessions, codex, acp, unavailableError = unavailable3, lookupHarnessSessionRoot, lookupScope, harnessVersion) {
   const resolveLocal = resolveSessionWorkspaceRoot(
     gateway,
     supportsHarnessSessions,
@@ -138929,7 +138990,8 @@ function resolveSessionWorkspaceTarget(gateway, supportsHarnessSessions, codex, 
     signal.throwIfAborted();
     if (lookupScope !== void 0) {
       const scope3 = await lookupScope(sessionId, signal);
-      const exec3 = scope3?.roots.find((root3) => root3.host.kind === "exec-host");
+      signal.throwIfAborted();
+      const exec3 = workspaceScopeRoots(scope3, sessionId, harnessVersion?.())?.find((root3) => root3.host.kind === "exec-host");
       if (exec3 !== void 0 && exec3.host.kind === "exec-host") {
         return { root: exec3.rootDir, hostId: exec3.host.id };
       }
@@ -139948,7 +140010,8 @@ function buildHarnessRoutes(deps) {
       if (!deps.largeMessagesNegotiated && workspaceDownloadOpenSchema.parse(params).chunkBytes === WORKSPACE_DOWNLOAD_4M_BYTES) {
         throw new RpcError("FEATURE_NOT_SUPPORTED", "Negotiate large secure messages before requesting 4 MiB chunks.");
       }
-      return bridge.workspaceDownloads.open(params);
+      const acp = deps.acp;
+      return bridge.workspaceDownloads.open(params, acp && ((endpoint, args) => acp.readDownload(endpoint, args)));
     }],
     ["workspace.download.lan.open", (params) => {
       const bridge = requireRemoteGateway(deps);
@@ -140257,6 +140320,7 @@ var STRIPPED_HOST_CAPABILITIES = /* @__PURE__ */ new Set([
   BINARY_WORKSPACE_READ_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
   CODEX_DOWNLOAD_CAPABILITY,
+  ACP_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   WORKSPACE_DOWNLOAD_2M_CAPABILITY,
@@ -140277,6 +140341,7 @@ function collectGatewayCapabilities(deps, hostCapabilities) {
   if (deps.harnessRemote !== void 0 && remoteAvailable) extras.push("harness.remote.stream.transfer.v1", "harness.remote.core03.v1");
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
     if (deps.lanUpload) extras.push(LAN_DOWNLOAD_CAPABILITY);
+    if (deps.acp && hostCapabilities.includes("agent.acp.workspace-files.v1")) extras.push(ACP_DOWNLOAD_CAPABILITY);
     if (deps.harnessRemote.supportsCodexDownload()) extras.push(CODEX_DOWNLOAD_CAPABILITY);
     if (deps.enableLargeSecureMessages) extras.push(WORKSPACE_DOWNLOAD_4M_CAPABILITY);
     extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_DOWNLOAD_2M_CAPABILITY, WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);
@@ -140511,6 +140576,41 @@ function errorResponse2(requestId2, error62) {
     code === "INVALID_MESSAGE" ? "The RPC parameters are invalid." : "The Host could not complete the request."
   );
 }
+
+// packages/plugin/src/relay-download-rate.ts
+var BASE = 1024 * 1024;
+var MAX = 3 * BASE;
+var RelayDownloadRate = class {
+  last;
+  rate = BASE;
+  steady = 0;
+  get bytesPerSecond() {
+    return this.rate;
+  }
+  begin(message, now = performance.now()) {
+    if (message.type !== "rpc.response") return;
+    const result = message.payload?.result;
+    if (result?.kind !== "workspace.binary.chunk" || !(result.data instanceof Uint8Array) || typeof result.transferId !== "string" || typeof result.index !== "number") return;
+    const previous = this.last;
+    this.last = { id: result.transferId, index: result.index, started: now, bytes: result.data.byteLength };
+    if (!previous || previous.id !== result.transferId || previous.index + 1 !== result.index || now - previous.started >= 5e3) {
+      this.rate = BASE;
+      this.steady = 0;
+    } else {
+      const budget = previous.bytes * 4 / 3 * 1e3 / this.rate;
+      if (now - previous.started > budget * 1.5) this.backoff();
+      else if (++this.steady >= 2) {
+        this.rate = Math.min(MAX, this.rate + BASE / 2);
+        this.steady = 0;
+      }
+    }
+    return this;
+  }
+  backoff() {
+    this.steady = 0;
+    this.rate = Math.max(BASE, this.rate / 2);
+  }
+};
 
 // packages/plugin/src/server-connection.ts
 import { createHash as createHash10 } from "node:crypto";
@@ -141403,7 +141503,7 @@ var HostServerConnection = class {
       tunnel.transport = "relay";
     }
     const mode2 = viaWebRtc ? tunnel.transportMode ?? (tunnel.transport === "turn" ? "TURN" : tunnel.transport === "lan" ? "LAN" : "P2P") : "Relay";
-    const transmit = viaWebRtc ? (ciphertext) => tunnel.rtc.send(ciphertext) : (ciphertext) => this.sendRelay(tunnel, ciphertext);
+    const transmit = viaWebRtc ? (ciphertext) => tunnel.rtc.send(ciphertext) : (ciphertext, download) => this.sendRelay(tunnel, ciphertext, download);
     const allowTransportUpgrade = this.rtcFactoryProvider !== void 0 && !this.config.forceRelay && this.tunnelAllowsWebRtc(tunnel);
     const channel = new ServerNoiseChannel(tunnel, transmit, async () => {
       if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
@@ -141961,7 +142061,7 @@ var HostServerConnection = class {
       transport
     });
   }
-  async sendRelay(tunnel, ciphertext) {
+  async sendRelay(tunnel, ciphertext, download) {
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
     }
@@ -141979,11 +142079,14 @@ var HostServerConnection = class {
     const wireFrame = usingDataSocket ? encodeRelayDataFrame(createRelayDataFrame("relay", relayPayload), this.controlFrameLimits) : encodeControlFrame(createControlFrame("relay", relayPayload), this.controlFrameLimits);
     const wireBytes = Buffer.byteLength(wireFrame, "utf8");
     const pacer = tunnel.relayPacer ??= new RelaySendPacer({ burstBytes: HOST_RELAY_WINDOW_BYTES });
+    const highWaterBytes = Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes);
+    if (download && (socket.bufferedAmount ?? 0) > highWaterBytes) download.backoff();
     await pacer.consume(
       wireBytes,
-      () => this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.channel !== void 0 && socket.readyState === 1
+      () => this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.channel !== void 0 && socket.readyState === 1,
+      download?.bytesPerSecond
     );
-    await waitForRelayCapacity(socket, { highWaterBytes: Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes) });
+    await waitForRelayCapacity(socket, { highWaterBytes });
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
     }
@@ -142352,6 +142455,7 @@ var ServerNoiseChannel = class {
   get maxUploadBytes() {
     return this.tunnel.maxUploadBytes;
   }
+  downloadRate = new RelayDownloadRate();
   sends = new SerialSend(() => 2 * this.outgoing.maxMessageBytes);
   security;
   peerDeviceId;
@@ -142471,6 +142575,7 @@ var ServerNoiseChannel = class {
       try {
         if (this.closed) throw new Error("secure channel is closed");
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error("Control lease expired");
+        const download = this.mode === "Relay" ? this.downloadRate.begin(message) : void 0;
         for (const plaintext of this.outgoing.encode(encoded)) {
           if (this.tunnel.share && !this.tunnel.share.valid()) throw new Error("Share lease expired");
           if (this.closed) throw new Error("Secure channel closed");
@@ -142479,7 +142584,7 @@ var ServerNoiseChannel = class {
           if (this.transmitSequenced !== void 0) {
             await this.transmitSequenced(frameCounter, ciphertext);
           } else {
-            await this.transmit(ciphertext);
+            await this.transmit(ciphertext, download);
           }
         }
       } catch (error62) {
@@ -143213,7 +143318,7 @@ var WorkspaceFileGuard = class {
     signal.throwIfAborted();
     const workspaceFileScopes = this.options.resolveWorkspaceFileScopes?.();
     if (workspaceFileScopes !== void 0) {
-      const execRoot = await resolveExecHostScopeRoot(workspaceFileScopes, sessionId, signal, clientHostId);
+      const execRoot = await resolveExecHostScopeRoot(workspaceFileScopes, sessionId, signal, this.options.harnessVersion, clientHostId);
       if (execRoot !== void 0) return execRoot;
     }
     if (clientHostId !== void 0) {
@@ -143392,10 +143497,12 @@ function normalizeReadBytesRangeArgs(finalArgs, harnessVersion) {
     finalArgs.length = boundedLength;
   }
 }
-async function resolveExecHostScopeRoot(workspaceFileScopes, sessionId, signal, clientHostId) {
+async function resolveExecHostScopeRoot(workspaceFileScopes, sessionId, signal, harnessVersion, clientHostId) {
   const scope3 = await workspaceFileScopes.scopeOf(sessionId, signal);
-  if (scope3 === void 0) return void 0;
-  const execRoots = scope3.roots.filter((root2) => root2.host.kind === "exec-host");
+  signal.throwIfAborted();
+  const roots = workspaceScopeRoots(scope3, sessionId, harnessVersion);
+  if (roots === void 0) return void 0;
+  const execRoots = roots.filter((root2) => root2.host.kind === "exec-host");
   const chosen = clientHostId === void 0 ? execRoots[0] : execRoots.find((root2) => root2.host.kind === "exec-host" && root2.host.id === clientHostId);
   if (clientHostId !== void 0 && chosen === void 0) {
     throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested execution host is not authorized for this session.", "outside-root");
@@ -143637,6 +143744,8 @@ function crumbs(path) {
 }
 
 // packages/plugin/src/session-list-cache.ts
+import { createHash as createHash11 } from "node:crypto";
+import { posix as posix8, win32 as win329 } from "node:path";
 var DEFAULT_SESSION_LIST_CACHE_TTL_MS = 3e4;
 var DEFAULT_SESSION_LIST_SCAN_TIMEOUT_MS = 6e4;
 function readArchivedSessionIdsSafe(reader2) {
@@ -143691,7 +143800,7 @@ var SESSION_PROJECTION_WHITELIST = /* @__PURE__ */ new Set([
 var DANGEROUS_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
 var MAX_WHITELIST_PROJECTION_BYTES = 64 * 1024;
 var MAX_UNKNOWN_PROJECTION_BYTES = 4096;
-var SESSION_LIST_ROW_BUDGET = 2048;
+var MAX_PENDING_SCOPED_LISTS = 8;
 function isRecord32(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -143882,26 +143991,101 @@ function filterSessionListProjections(resultOrEndpoint, maybeResult, options) {
 function sanitizeSessionListResult(result) {
   return transformSessionListResult(result, (items) => items.map(filterSessionProjections).map(withSessionRowTitle));
 }
-function projectSessionListResult(sanitizedResult, options) {
-  const archivedSet = options?.archivedSessionIds === void 0 ? void 0 : normalizeArchivedSet(options.archivedSessionIds);
-  return transformSessionListResult(sanitizedResult, (items) => {
-    const archivedOrSubagentIds = archivedSet !== void 0 && archivedSet.size > 0 ? collectArchivedAndSubagentIds(items, archivedSet) : void 0;
-    const projected = trimSessionCatalogRows(
-      "session/list",
-      filterArchivedSessionRows("session/list", items, options, archivedSet, archivedOrSubagentIds),
-      archivedSet
-    );
-    return archivedOrSubagentIds !== void 0 && archivedOrSubagentIds.size > 0 ? projected.map((item) => isRecord32(item) && typeof item.sessionId === "string" && archivedOrSubagentIds.has(item.sessionId) ? stripArchivedSessionProjections(item) : item) : projected;
-  });
-}
-function extractSessionRows(result) {
-  if (!result || !result.ok) return [];
-  if (isRecord32(result.value)) {
-    if (Array.isArray(result.value.items)) return result.value.items;
-    if (Array.isArray(result.value.sessions)) return result.value.sessions;
+function workspaceRows(items, registry2, id7) {
+  try {
+    const workspace2 = registry2.get(id7);
+    if (!workspace2 || !Array.isArray(workspace2.sessionIds)) return [];
+    const root2 = workspace2.defaultEnvironmentId === void 0 ? workspace2.path : registry2.environments?.mainDirectory(workspace2.defaultEnvironmentId);
+    if (typeof root2 !== "string" || !isAbsoluteHostPath(root2) || root2.includes("\0")) return [];
+    const members2 = new Set(workspace2.sessionIds);
+    const syntax = hostPathSyntax(root2);
+    const path = syntax === "win32" ? win329 : posix8;
+    return items.filter((row) => isRecord32(row) && typeof row.sessionId === "string" && members2.has(row.sessionId) && typeof row.cwd === "string" && !row.cwd.includes("\0") && isAbsoluteHostPath(row.cwd) && hostPathSyntax(row.cwd) === syntax && path.relative(root2, row.cwd) === "");
+  } catch {
     return [];
   }
-  return Array.isArray(result.value) ? result.value : [];
+}
+var cursorPayload = external_exports.strictObject({
+  args: external_exports.strictObject({
+    _request: external_exports.strictObject({
+      cursor: external_exports.string().max(SESSION_LIST_CURSOR_MAX_LENGTH).regex(/^v1\.[er]\.(?:full|skip)\.[A-Za-z0-9_-]{43}\.\d{10}$/u)
+    })
+  })
+});
+function pageOrder(items, archivedSet) {
+  if (items.length <= SESSION_LIST_ROW_BUDGET) return items;
+  return items.slice().sort((left, right) => Number(isListableRemoteSession(right)) - Number(isListableRemoteSession(left)) || Number(isArchivedRow(left, archivedSet)) - Number(isArchivedRow(right, archivedSet)) || updatedAtOf(right) - updatedAtOf(left));
+}
+function boundScopedList(rows, page2, filter, archived) {
+  const digest = createHash11("sha256");
+  digest.update(JSON.stringify([filter, page2.workspaceId ?? null]));
+  for (const row of rows) digest.update(JSON.stringify([isRecord32(row) ? row.sessionId : null]));
+  const prefix = page2.emptyArgs ? "v1.e." : "v1.r.";
+  let skipped = page2.cursor?.includes(".skip.") ?? false;
+  function token(offset2) {
+    const status2 = skipped ? "skip" : "full";
+    const index = String(offset2).padStart(10, "0");
+    const checksum = digest.copy().update(status2 + index).digest("base64url");
+    return prefix + status2 + "." + checksum + "." + index;
+  }
+  let position = 0;
+  if (page2.cursor !== void 0) {
+    position = Number(page2.cursor.slice(-10));
+    if (position < 1 || position >= rows.length || token(position) !== page2.cursor) {
+      throw new RpcError("INVALID_MESSAGE", "Invalid or stale session list cursor. Restart at the first page.");
+    }
+  }
+  const limit = page2.limit ?? SESSION_LIST_ROW_BUDGET;
+  const finalBytes = Buffer.byteLength(JSON.stringify({ items: [], truncated: false }));
+  const moreBytes = Buffer.byteLength(JSON.stringify({ items: [], truncated: true, nextCursor: token(0) }));
+  const items = [];
+  let rowBytes = 0;
+  for (; position < rows.length && items.length < limit; position++) {
+    const row = rows[position];
+    const safe = archived && isRecord32(row) && typeof row.sessionId === "string" && archived.has(row.sessionId) ? stripArchivedSessionProjections(row) : row;
+    const item = page2.projectRow === void 0 ? safe : page2.projectRow(safe);
+    const bytes = Buffer.byteLength(JSON.stringify(item));
+    const overhead = position + 1 < rows.length ? moreBytes : finalBytes;
+    if (bytes + overhead > SESSION_LIST_SCOPE_BYTES) {
+      skipped = true;
+      continue;
+    }
+    const total = rowBytes + bytes + (items.length === 0 ? 0 : 1);
+    if (total + overhead > SESSION_LIST_SCOPE_BYTES) break;
+    items.push(item);
+    rowBytes = total;
+  }
+  if (position < rows.length) return { items, truncated: true, nextCursor: token(position) };
+  return { items, truncated: skipped };
+}
+function projectSessionListResult(sanitizedResult, options, scope3) {
+  const archivedSet = options.archivedSessionIds === void 0 ? void 0 : normalizeArchivedSet(options.archivedSessionIds);
+  function project2(items2) {
+    const archivedOrSubagentIds = archivedSet !== void 0 && archivedSet.size > 0 ? collectArchivedAndSubagentIds(items2, archivedSet) : void 0;
+    const filtered = filterArchivedSessionRows("session/list", items2, options, archivedSet, archivedOrSubagentIds);
+    const selected = scope3?.request.workspaceId === void 0 ? filtered : workspaceRows(filtered, scope3.registry, scope3.request.workspaceId);
+    if (scope3 !== void 0) {
+      return boundScopedList(pageOrder(selected, archivedSet), scope3.request, options.archivedFilter ?? "all", archivedOrSubagentIds);
+    }
+    const projected = trimSessionCatalogRows("session/list", selected, archivedSet);
+    const rows = archivedOrSubagentIds !== void 0 && archivedOrSubagentIds.size > 0 ? projected.map((item) => isRecord32(item) && typeof item.sessionId === "string" && archivedOrSubagentIds.has(item.sessionId) ? stripArchivedSessionProjections(item) : item) : projected;
+    return { items: rows, truncated: false };
+  }
+  if (scope3 === void 0) return transformSessionListResult(sanitizedResult, (items2) => project2(items2).items);
+  if (!sanitizedResult.ok) return sanitizedResult;
+  const items = sessionRows(sanitizedResult.value);
+  if (items === void 0) throw new RpcError("INVALID_MESSAGE", "Invalid session list from the Host.");
+  return { ok: true, value: project2(items) };
+}
+function sessionRows(value) {
+  if (isRecord32(value)) {
+    if (Array.isArray(value.items)) return value.items;
+    if (Array.isArray(value.sessions)) return value.sessions;
+  }
+  return Array.isArray(value) ? value : void 0;
+}
+function extractSessionRows(result) {
+  return result?.ok ? sessionRows(result.value) ?? [] : [];
 }
 function countSessionListRows(result) {
   return extractSessionRows(result).length;
@@ -143929,12 +144113,15 @@ var HostSessionListCache = class {
     this.now = options.now ?? (() => Date.now());
     this.monotonicNow = options.monotonicNow ?? (() => performance.now());
     this.readArchivedSessionIds = options.readArchivedSessionIds;
+    this.readWorkspaceRegistry = options.readWorkspaceRegistry;
   }
   ttlMs;
   scanTimeoutMs;
   now;
   monotonicNow;
   readArchivedSessionIds;
+  readWorkspaceRegistry;
+  pendingScopedLists = 0;
   lifetime = new AbortController();
   activeScans = /* @__PURE__ */ new Set();
   pendingWaiterScans = /* @__PURE__ */ new Set();
@@ -143949,7 +144136,48 @@ var HostSessionListCache = class {
   inFlight = /* @__PURE__ */ new Map();
   knownWorkspaceRoots = /* @__PURE__ */ new Map();
   removedSessionEpochs = /* @__PURE__ */ new Map();
-  async get(payload, signal, archivedFilter = "all") {
+  workspaceRegistry() {
+    try {
+      const registry2 = this.readWorkspaceRegistry?.();
+      return typeof registry2?.get === "function" ? registry2 : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  supportsScope() {
+    return this.workspaceRegistry() !== void 0;
+  }
+  async get(payload, signal, archivedFilter = "all", scope3) {
+    if (!scope3) return this.lookup(payload, signal, archivedFilter);
+    if (!isDefaultSessionListPayload(payload)) {
+      const parsed = cursorPayload.safeParse(payload);
+      if (!parsed.success) throw new RpcError("INVALID_MESSAGE", "Invalid session list cursor payload.");
+      const cursor3 = parsed.data.args._request.cursor;
+      payload = cursor3.startsWith("v1.e.") ? { args: {} } : { args: { _request: {} } };
+      scope3 = { ...scope3, cursor: cursor3 };
+    }
+    scope3 = { ...scope3, emptyArgs: defaultSessionListPayloadKey(payload) === "empty" };
+    if (scope3.limit !== void 0 && (!Number.isInteger(scope3.limit) || scope3.limit < 1 || scope3.limit > SESSION_LIST_ROW_BUDGET)) {
+      throw new RpcError("INVALID_MESSAGE", "Invalid session list limit.");
+    }
+    if (!this.supportsScope() || !readArchivedSessionIdsSafe(this.readArchivedSessionIds)) {
+      throw new RpcError("FEATURE_NOT_SUPPORTED", "Scoped session lists are unavailable.");
+    }
+    if (this.pendingScopedLists >= MAX_PENDING_SCOPED_LISTS) {
+      throw new RpcError("RATE_LIMITED", "Too many scoped session lists in flight.", void 0, true);
+    }
+    this.pendingScopedLists++;
+    const generation = this.minValidEpoch;
+    try {
+      const result = await this.lookup(payload, signal, archivedFilter, scope3);
+      signal.throwIfAborted();
+      if (generation !== this.minValidEpoch) throw new RpcError("HARNESS_UNAVAILABLE", "Session list changed during the read.", void 0, true);
+      return result;
+    } finally {
+      this.pendingScopedLists--;
+    }
+  }
+  async lookup(payload, signal, archivedFilter, scope3) {
     signal.throwIfAborted();
     if (this.closed) {
       throw new DOMException("The session list cache is closed.", "AbortError");
@@ -143960,7 +144188,7 @@ var HostSessionListCache = class {
     }
     const cached2 = this.readValidCache(key);
     if (cached2 !== void 0) {
-      const projected = this.projectOutcome(cached2, archivedFilter);
+      const projected = this.projectOutcome(cached2, archivedFilter, scope3);
       return {
         result: projected.result,
         cache: "hit",
@@ -143976,7 +144204,7 @@ var HostSessionListCache = class {
         this.extendScanTimeout(existing);
         try {
           const outcome2 = await this.awaitScan(existing, waiter.signal);
-          const projected2 = this.projectOutcome(outcome2, archivedFilter);
+          const projected2 = this.projectOutcome(outcome2, archivedFilter, scope3);
           return {
             result: projected2.result,
             cache: "coalesced",
@@ -143990,7 +144218,7 @@ var HostSessionListCache = class {
           }
           const refreshed = this.readValidCache(key);
           if (refreshed !== void 0) {
-            const projected2 = this.projectOutcome(refreshed, archivedFilter);
+            const projected2 = this.projectOutcome(refreshed, archivedFilter, scope3);
             return {
               result: projected2.result,
               cache: "hit",
@@ -144008,7 +144236,7 @@ var HostSessionListCache = class {
       if (nextExisting !== void 0) {
         this.extendScanTimeout(nextExisting);
         const outcome2 = await this.awaitScan(nextExisting, waiter.signal);
-        const projected2 = this.projectOutcome(outcome2, archivedFilter);
+        const projected2 = this.projectOutcome(outcome2, archivedFilter, scope3);
         return {
           result: projected2.result,
           cache: "coalesced",
@@ -144019,7 +144247,7 @@ var HostSessionListCache = class {
       }
       const scan = this.startScan(key, payload);
       const outcome = await this.awaitScan(scan, waiter.signal);
-      const projected = this.projectOutcome(outcome, archivedFilter);
+      const projected = this.projectOutcome(outcome, archivedFilter, scope3);
       return {
         result: projected.result,
         cache: "miss",
@@ -144127,8 +144355,14 @@ var HostSessionListCache = class {
     this.scanGateway = void 0;
     await peer?.dispose?.().catch(() => void 0);
   }
-  projectOutcome(outcome, archivedFilter) {
+  projectOutcome(outcome, archivedFilter, scope3) {
     const archivedSessionIds = readArchivedSessionIdsSafe(this.readArchivedSessionIds);
+    if (scope3 !== void 0) {
+      const registry2 = this.workspaceRegistry();
+      if (!registry2 || !archivedSessionIds) throw new RpcError("FEATURE_NOT_SUPPORTED", "Scoped session lists are unavailable.");
+      const result2 = projectSessionListResult(outcome.sanitizedResult, { archivedSessionIds, archivedFilter }, { request: scope3, registry: registry2 });
+      return { result: result2, returnedCount: countSessionListRows(result2) };
+    }
     const projectionKey = archivedSessionIds === void 0 ? `${archivedFilter}:undefined` : `${archivedFilter}:${archivedSessionIds.length}:${archivedSessionIds.join("\0")}`;
     const hit = outcome.projections.get(projectionKey);
     if (hit !== void 0) return hit;
@@ -144446,7 +144680,11 @@ var cardActionSchema = external_exports.object({ args: external_exports.object({
 var callSchema2 = external_exports.object({
   endpoint: endpointSchema,
   payload: external_exports.unknown(),
-  archivedFilter: archivedFilterSchema.optional()
+  archivedFilter: archivedFilterSchema.optional(),
+  sessionListScope: external_exports.strictObject({
+    workspaceId: external_exports.string().min(1).max(128).refine((id7) => id7.trim() === id7 && !id7.includes("\0")).optional(),
+    limit: external_exports.number().int().min(1).max(SESSION_LIST_ROW_BUDGET).optional()
+  }).optional()
 }).strict();
 var streamOpenSchema3 = external_exports.object({
   streamId: external_exports.string().min(1).max(128),
@@ -145351,6 +145589,12 @@ var HarnessRemoteBridge = class {
   }
   async call(input4, binaryWorkspaceRead = false, options) {
     const rawParams = callSchema2.parse(input4);
+    if (rawParams.sessionListScope !== void 0) {
+      if (rawParams.endpoint !== "session/list") {
+        throw new RpcError("INVALID_MESSAGE", "Session list scope requires session/list.");
+      }
+      if (!this.sessionListCache) throw new RpcError("FEATURE_NOT_SUPPORTED", "Scoped session lists are unavailable.");
+    }
     if (rawParams.archivedFilter !== void 0 && rawParams.endpoint !== "session/list") {
       throw new RpcError("INVALID_MESSAGE", "archivedFilter is only supported for session/list.");
     }
@@ -145527,8 +145771,8 @@ var HarnessRemoteBridge = class {
     if (this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize")) {
       return { nativeResult: await this.terminalCarrier.call(params.endpoint, nativePayload, signal) };
     }
-    if (params.endpoint === "session/list" && this.sessionListCache !== void 0 && isDefaultSessionListPayload(nativePayload)) {
-      const sessionListLookup = await this.sessionListCache.get(nativePayload, signal, effectiveArchivedFilter);
+    if (params.endpoint === "session/list" && this.sessionListCache !== void 0 && (params.sessionListScope !== void 0 || isDefaultSessionListPayload(nativePayload))) {
+      const sessionListLookup = await this.sessionListCache.get(nativePayload, signal, effectiveArchivedFilter, params.sessionListScope);
       return { nativeResult: sessionListLookup.result, sessionListLookup };
     }
     return {
@@ -147582,11 +147826,20 @@ var Room = class {
 var folder = external_exports.string().min(1).max(4096).optional();
 var binding = external_exports.object({ agent: agentId, node: nodeName, cwd: folder });
 var recordId = external_exports.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
-var command = external_exports.object({
+var guestRecordStamp = external_exports.object({
   id: recordId,
-  at: external_exports.tuple([external_exports.number().int().positive().max(1e12), nodeName]),
-  by: external_exports.literal("you")
-}).and(external_exports.union([
+  at: external_exports.tuple([external_exports.number().int().positive().max(1e12), nodeName])
+});
+var taskAdd = guestRecordStamp.extend({
+  by: nodeName,
+  add: external_exports.object({
+    id: nodeName,
+    title: external_exports.string().min(1).max(512),
+    details: external_exports.string().max(16384).optional(),
+    for: nodeName.nullish()
+  })
+});
+var command = guestRecordStamp.extend({ by: external_exports.literal("you") }).and(external_exports.union([
   external_exports.object({ open: external_exports.object({ cwd: folder }) }),
   external_exports.object({ seat: binding.extend({ id: nodeName }) }),
   external_exports.object({ seatRebind: binding.extend({ seat: nodeName }) }),
@@ -147599,7 +147852,6 @@ var command = external_exports.object({
     start: external_exports.literal(false).optional(),
     about: external_exports.never().optional()
   }),
-  external_exports.object({ add: external_exports.object({ id: nodeName, title: external_exports.string().min(1).max(512), details: external_exports.string().max(16384).optional() }) }),
   external_exports.object({ task: nodeName, on: recordId, change: external_exports.object({ state: external_exports.enum(["doing", "open", "done"]), who: nodeName.nullish() }) })
 ]));
 function guestWorkspace(roots, hint) {
@@ -147656,6 +147908,17 @@ var GuestRooms = class {
   receive(room, owner, body) {
     const visit2 = this.visits.get(room);
     if (!visit2?.joined || visit2.owner !== owner) return;
+    const proposal = taskAdd.safeParse(body);
+    if (proposal.success) {
+      const { id: id7, at: [time4, author2], by, add: add3 } = proposal.data;
+      if (!visit2.opened || (by === "you" ? owner : visit2.nodes.get(by)) !== author2 || !id7.startsWith(time4 + "." + author2 + ".") || author2 === owner && time4 <= visit2.seen) return;
+      if (author2 === owner) visit2.seen = time4;
+      visit2.clock = Math.max(visit2.clock, time4);
+      if (visit2.tasks.size < 64 && !visit2.tasks.has(add3.id)) {
+        visit2.tasks.set(add3.id, { rev: id7, text: add3.details || add3.title });
+      }
+      return;
+    }
     const parsed = command.safeParse(body);
     if (!parsed.success) {
       const result = remoteRecord.safeParse(body);
@@ -147712,14 +147975,17 @@ var GuestRooms = class {
       for (const seat of visit2.seats.values()) {
         if (!row.to.length || row.to.includes(seat.id)) this.dispatch(visit2, seat, row.say);
       }
-    } else if ("add" in row && visit2.tasks.size < 64 && !visit2.tasks.has(row.add.id)) {
-      visit2.tasks.set(row.add.id, { rev: row.id, text: row.add.details || row.add.title });
     } else if ("task" in row) {
       const task = visit2.tasks.get(row.task);
-      if (!task || task.rev !== row.on) return;
+      const seat = row.change.who && visit2.seats.get(row.change.who);
+      if (!task || task.rev !== row.on) {
+        if (seat && !visit2.paused && row.change.state === "doing") {
+          this.reply(visit2, seat, void 0, void 0, task ? "Task revision mismatch." : "Task not found.");
+        }
+        return;
+      }
       task.rev = row.id;
       task.assignee = row.change.state === "doing" ? row.change.who ?? void 0 : void 0;
-      const seat = row.change.who && visit2.seats.get(row.change.who);
       if (seat && !visit2.paused && row.change.state === "doing") {
         this.dispatch(visit2, seat, task.text, { task: row.task, on: row.id });
       }
@@ -147738,7 +148004,7 @@ var GuestRooms = class {
       }
     });
   }
-  reply(visit2, seat, answer, assignment) {
+  reply(visit2, seat, answer, assignment, trouble = "No confirmed reply.") {
     const host = this.feeds.id;
     const put = (body) => {
       const time3 = ++visit2.clock;
@@ -147746,7 +148012,7 @@ var GuestRooms = class {
       this.feeds.append(host + "/t/" + seat.room, { id: id7, at: [time3, host], by: seat.id, time: Date.now(), ...body });
       return id7;
     };
-    put(answer ? { say: answer, to: ["you"], about: assignment?.task } : { trouble: "No confirmed reply." });
+    put(answer ? { say: answer, to: ["you"], about: assignment?.task } : { trouble });
     if (assignment) {
       const task = visit2.tasks.get(assignment.task);
       if (task?.rev === assignment.on) task.rev = put({
@@ -148241,6 +148507,7 @@ var hiveKey = external_exports.string().min(1).max(256);
 var hiveSessionKey = external_exports.union([hiveKey, external_exports.string().max(293).regex(/^(claude|acp:[a-zA-Z0-9_-]{1,32})\/.{1,256}$/)]);
 var hiveFolder = external_exports.string().min(1).max(4096);
 var lang = external_exports.string().max(32).optional();
+var historyTurnsHint = external_exports.number().int().positive().optional();
 var onceDecision = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("allow-once"), optionId: external_exports.literal("allow-once").optional() }).strict(),
   external_exports.object({ kind: external_exports.literal("reject"), optionId: external_exports.literal("reject").optional(), message: external_exports.string().max(1024).optional() }).strict()
@@ -148265,10 +148532,18 @@ var hiveRequest = external_exports.discriminatedUnion("op", [
     limit: external_exports.number().int().positive().optional()
   }).strict(),
   external_exports.object({ op: external_exports.literal("frames"), node: nodeName, frames: external_exports.unknown() }).strict(),
-  external_exports.object({ op: external_exports.literal("open"), backend: agentId, lang, mode: directMode.optional(), feed: external_exports.literal(true), target: external_exports.discriminatedUnion("kind", [
-    external_exports.object({ kind: external_exports.literal("create"), cwd: hiveFolder.optional() }).strict(),
-    external_exports.object({ kind: external_exports.literal("resume"), sessionId: hiveKey, cwd: hiveFolder.optional() }).strict()
-  ]) }).strict(),
+  external_exports.object({
+    op: external_exports.literal("open"),
+    backend: agentId,
+    lang,
+    mode: directMode.optional(),
+    feed: external_exports.literal(true),
+    historyTurns: historyTurnsHint,
+    target: external_exports.discriminatedUnion("kind", [
+      external_exports.object({ kind: external_exports.literal("create"), cwd: hiveFolder.optional() }).strict(),
+      external_exports.object({ kind: external_exports.literal("resume"), sessionId: hiveKey, cwd: hiveFolder.optional() }).strict()
+    ])
+  }).strict(),
   external_exports.object({ op: external_exports.literal("mode"), key: hiveSessionKey, mode: directMode }).strict(),
   external_exports.object({ op: external_exports.literal("capabilities"), key: hiveSessionKey, refreshModels: external_exports.boolean().optional() }).strict(),
   external_exports.object({
@@ -148280,7 +148555,7 @@ var hiveRequest = external_exports.discriminatedUnion("op", [
   }).strict(),
   external_exports.object({ op: external_exports.literal("model"), key: hiveSessionKey, model: external_exports.string().min(1).max(256) }).strict(),
   external_exports.object({ op: external_exports.literal("effort"), key: hiveSessionKey, effort: external_exports.string().min(1).max(128).nullable() }).strict(),
-  external_exports.object({ op: external_exports.literal("attach"), key: hiveSessionKey, feed: external_exports.literal(true) }).strict(),
+  external_exports.object({ op: external_exports.literal("attach"), key: hiveSessionKey, feed: external_exports.literal(true), historyTurns: historyTurnsHint }).strict(),
   external_exports.object({ op: external_exports.literal("close"), key: hiveSessionKey }).strict(),
   external_exports.object({
     op: external_exports.literal("submit"),
@@ -150795,7 +151070,10 @@ var HostPluginRuntime = class {
     this.remoteRpcAllowlist = new RemoteRpcPolicy(config2.remoteRpcAllowlist, config2.remoteRpcPluginGrants, rpcCatalog, config2.dsBotEnabled, config2.agentShareEnabled);
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController());
     this.readArchivedSessionIds = () => readArchivedSessionIdsSafe(readArchivedSessionIds) ?? readArchivedSessionIdsSafe(() => transferServices?.().workspaces?.archivedSessionIds);
-    this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway, { readArchivedSessionIds: this.readArchivedSessionIds }) : void 0;
+    this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway, {
+      readArchivedSessionIds: this.readArchivedSessionIds,
+      readWorkspaceRegistry: () => transferServices?.().workspaces
+    }) : void 0;
     const lookupHarnessSessionRoot = this.sessionListCache === void 0 ? void 0 : (sessionId, signal) => this.sessionListCache.resolveWorkspaceRoot(sessionId, signal);
     this.turnDiffGitHost = new WorkspaceGitHost(this.workspaceTargetResolver(
       localGateway,
@@ -151139,7 +151417,8 @@ var HostPluginRuntime = class {
       (sessionId, signal) => {
         const scopes = this.resolveWorkspaceFileScopes?.();
         return scopes === void 0 ? Promise.resolve(void 0) : scopes.scopeOf(sessionId, signal);
-      }
+      },
+      () => this.harnessVersion
     );
   }
   listHiveRooms() {
@@ -151630,6 +151909,7 @@ var HostPluginRuntime = class {
     if (!result.ok && result.error.code === "gateway/arguments-invalid") {
       if (Array.isArray(this.readArchivedSessionIds())) {
         capabilities.push(REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY);
+        if (this.sessionListCache?.supportsScope()) capabilities.push(REMOTE_SESSION_LIST_SCOPE_CAPABILITY, REMOTE_SESSION_LIST_PAGINATION_CAPABILITY);
       }
       if (isLiveSessionEventsHarnessVersion(this.harnessVersion) && await this.probeLiveSessionEvents(gateway)) {
         capabilities.push(REMOTE_SESSION_EVENTS_CAPABILITY);

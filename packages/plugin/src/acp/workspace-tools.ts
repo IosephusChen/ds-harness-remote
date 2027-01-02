@@ -13,11 +13,11 @@ export class AcpWorkspaceTools {
     return { args }
   }
 
-  async call(sessionId: string, backend: string, endpoint: string, args: Record<string, unknown>) {
+  async call(sessionId: string, backend: string, endpoint: string, args: Record<string, unknown>, binary = false) {
     const payload = this.payload(sessionId, backend, args)
     const reservation = endpoint.startsWith('terminal/') ? this.terminal.check(endpoint, payload) : undefined
     try {
-      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(60_000))
+      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(60_000), binary)
       if (!result) throw new RpcError('METHOD_NOT_ALLOWED', 'The ACP workspace tool is unavailable.')
       const checked = reservation ? this.terminal.result(endpoint, payload, result, reservation) : result
       if (!checked.ok) throw new RpcError(checked.error.code, checked.error.message, checked.error.details)

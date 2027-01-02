@@ -48,7 +48,8 @@ export function buildHarnessRoutes(deps: NormalizedRpcRouterDeps): RouteEntries 
       if (!deps.largeMessagesNegotiated && workspaceDownloadOpenSchema.parse(params).chunkBytes === WORKSPACE_DOWNLOAD_4M_BYTES) {
         throw new RpcError('FEATURE_NOT_SUPPORTED', 'Negotiate large secure messages before requesting 4 MiB chunks.')
       }
-      return bridge.workspaceDownloads.open(params)
+      const acp = deps.acp
+      return bridge.workspaceDownloads.open(params, acp && ((endpoint, args) => acp.readDownload(endpoint, args)))
     }],
     ['workspace.download.lan.open', params => {
       const bridge = requireRemoteGateway(deps)

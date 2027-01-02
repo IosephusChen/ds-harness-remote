@@ -12,6 +12,13 @@ import {
   compactPageBoundary,
   REMOTE_COMPACTION_CAPABILITY,
   REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY,
+  REMOTE_SESSION_LIST_SCOPE_CAPABILITY,
+  REMOTE_SESSION_LIST_PAGINATION_CAPABILITY,
+  SESSION_LIST_CURSOR_MAX_LENGTH,
+  SESSION_LIST_ROW_BUDGET,
+  SESSION_LIST_SCOPE_BYTES,
+  type SessionListScope,
+  type ScopedSessionList,
   type SessionListArchivedFilter,
   type RemoteCompactionState,
   type RemoteCompactionStatusResult,
@@ -19,6 +26,8 @@ import {
 } from '@ds-harness-remote/protocol'
 
 export interface HarnessAlphaHostInfo {
+  /** Opt in to bounded multi-page catalog reads on capable Hosts. */
+  paginateSessionList?: boolean
   clientVersion?: string
   harnessVersion?: string
   sessionFormat?: 3
@@ -436,6 +445,7 @@ export class HarnessAlphaClient {
       this.closeHandle(control, notifyRemote),
     ])
     this.sessionsCache.clear()
+    this.incompleteLists.clear()
     this.latestAppliedSessionListSeqByFilter.clear()
     this.hasLoadedSessionList = false
     this.eventClientId = undefined
@@ -449,6 +459,85 @@ export class HarnessAlphaClient {
 
   supportsSessionListArchiveFilter(): boolean {
     return this.host.capabilities?.includes(REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY) === true
+  }
+
+  supportsSessionListScope(): boolean {
+    return this.supportsSessionListArchiveFilter()
+      && this.host.capabilities?.includes(REMOTE_SESSION_LIST_SCOPE_CAPABILITY) === true
+  }
+
+  supportsSessionListPagination(): boolean {
+    return this.supportsSessionListScope()
+      && this.host.capabilities?.includes(REMOTE_SESSION_LIST_PAGINATION_CAPABILITY) === true
+  }
+
+  /** A partial view must never populate the global list or its short-lived reuse cache. */
+  async scopedSessionList(
+    scope: SessionListScope & { cursor?: string } = {},
+    archivedFilter: SessionListArchivedFilter = 'active',
+  ): Promise<ScopedSessionList<HarnessRemoteSession>> {
+    if (!this.supportsSessionListScope()) {
+      throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'Scoped session lists are unavailable on this Host.')
+    }
+    const { cursor, ...sessionListScope } = scope
+    if ((cursor !== undefined || scope.limit !== undefined) && !this.supportsSessionListPagination()) {
+      throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'Session list pagination is unavailable on this Host.')
+    }
+    if ((scope.limit !== undefined && (!Number.isInteger(scope.limit) || scope.limit < 1 || scope.limit > SESSION_LIST_ROW_BUDGET))
+      || (cursor !== undefined && !isSessionListCursor(cursor))) {
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'Invalid session list page.')
+    }
+    const result = await this.callValue<unknown>('session/list', { _request: cursor === undefined ? {} : { cursor } }, undefined, {
+      archivedFilter,
+      sessionListScope,
+      maxResponseBytes: SESSION_LIST_SCOPE_BYTES + 128, // Include the carrier envelope on transfer fallback.
+    })
+    if (!isRecord(result) || !Array.isArray(result.items) || result.items.length > SESSION_LIST_ROW_BUDGET
+      || (scope.limit !== undefined && result.items.length > scope.limit)
+      || typeof result.truncated !== 'boolean'
+      || (result.nextCursor !== undefined && (!this.supportsSessionListPagination() || !result.truncated
+        || !isSessionListCursor(result.nextCursor) || result.nextCursor === cursor))) {
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'Invalid scoped session list.')
+    }
+    const items = result.items.map(row => {
+      const session = normalizeSession(row)
+      if (session === undefined) throw new RemoteGatewayError('INVALID_MESSAGE', 'Invalid scoped session row.')
+      return session
+    })
+    return { items, truncated: result.truncated, ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }) }
+  }
+
+  /** Workspace reads never replace the global session cache. */
+  async readSessionPages(workspaceId?: string, filter: SessionListArchivedFilter = 'active'): Promise<ScopedSessionList<HarnessRemoteSession>> {
+    const epoch = this.sessionListEpoch
+    const scope = workspaceId === undefined ? {} : { workspaceId }
+    // Bound memory and round trips even if a peer keeps issuing new cursors.
+    for (let attempt = 0; ; attempt++) {
+      const rows = new Map<string, HarnessRemoteSession>()
+      const seen = new Set<string>()
+      let cursor: string | undefined
+      try {
+        for (let page = 0; page < 16; page++) {
+          const result = await this.scopedSessionList({ ...scope, cursor }, filter)
+          if (epoch !== this.sessionListEpoch) throw new RemoteGatewayError('HARNESS_UNAVAILABLE', 'Session catalog changed.')
+          for (const row of result.items) rows.set(row.sessionId, row)
+          cursor = result.nextCursor
+          if (!cursor) return { items: [...rows.values()], truncated: result.truncated }
+          if (seen.has(cursor)) throw new RemoteGatewayError('INVALID_MESSAGE', 'Repeated session cursor.')
+          seen.add(cursor)
+        }
+        return { items: [...rows.values()], truncated: true }
+      } catch (error) {
+        // A stale continuation invalidates every preceding page. Restart only once.
+        if (attempt || !cursor || epoch !== this.sessionListEpoch || !isRecord(error) || error.code !== 'INVALID_MESSAGE') throw error
+      }
+    }
+  }
+
+  private readonly incompleteLists = new Set<SessionListArchivedFilter>()
+
+  sessionListIncomplete(filter: SessionListArchivedFilter = 'active'): boolean {
+    return this.incompleteLists.has(filter)
   }
 
   async sessionList(options?: { archivedFilter?: SessionListArchivedFilter }): Promise<HarnessRemoteSession[]> {
@@ -478,18 +567,28 @@ export class HarnessAlphaClient {
       promise: Promise.resolve([]),
     }
     entry.promise = (async () => {
-      const result = await this.callValue<{ items: HarnessRemoteSession[] }>(
-        'session/list',
-        { _request: {} },
-        undefined,
-        wireArchivedFilter === undefined ? undefined : { archivedFilter: wireArchivedFilter },
-      )
-      const items = Array.isArray(result.items)
-        ? result.items.map(item => normalizeSession(item)).filter((item): item is HarnessRemoteSession => item !== undefined)
-        : []
+      let items: HarnessRemoteSession[]
+      let truncated = false
+      if (this.host.paginateSessionList && this.supportsSessionListScope()) {
+        const catalog = await this.readSessionPages(undefined, filterKey)
+        items = catalog.items
+        truncated = catalog.truncated
+      } else {
+        const result = await this.callValue<{ items: HarnessRemoteSession[] }>(
+          'session/list',
+          { _request: {} },
+          undefined,
+          wireArchivedFilter === undefined ? undefined : { archivedFilter: wireArchivedFilter },
+        )
+        items = Array.isArray(result.items)
+          ? result.items.map(item => normalizeSession(item)).filter((item): item is HarnessRemoteSession => item !== undefined)
+          : []
+      }
       const latestAppliedSeq = this.latestAppliedSessionListSeqByFilter.get(filterKey) ?? 0
       if (this.sessionListEpoch === epoch && seq >= latestAppliedSeq) {
         this.latestAppliedSessionListSeqByFilter.set(filterKey, seq)
+        if (truncated) this.incompleteLists.add(filterKey)
+        else this.incompleteLists.delete(filterKey)
         this.settledSessionLists.set(filterKey, { settledAt: performance.now(), items })
         this.hasLoadedSessionList = true
         for (const item of items) this.sessionsCache.set(item.sessionId, item)
@@ -2454,6 +2553,11 @@ function clientTimeZone(): string | undefined {
   } catch {
     return undefined
   }
+}
+
+function isSessionListCursor(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= SESSION_LIST_CURSOR_MAX_LENGTH
+    && !/[\s\0]/u.test(value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

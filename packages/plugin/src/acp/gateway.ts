@@ -1936,6 +1936,20 @@ export class AcpRemoteGateway {
     }
   }
 
+  async readDownload(connectionId: string, peer: AcpPeerBridge, endpoint: 'stat' | 'readBytes', args: Record<string, unknown>) {
+    const id = args.workspaceFileScopeId
+    const parsed = typeof id === 'string' && parsePublicSessionId(id, true)
+    if (!parsed || !this.enabledBackends().includes(parsed.backend) || this.pendingReconfiguration.has(parsed.backend)) {
+      throw new RpcError('ACP_WORKSPACE_UNAVAILABLE', 'Invalid ACP file scope.')
+    }
+    const { backend, nativeId } = parsed
+    await this.resolveAuthorizedSessionCwd(connectionId, peer, backend, nativeId)
+    if (this.peers.get(connectionId) !== peer) throw new RpcError('ACP_CONNECTION_CLOSED', 'ACP connection closed.')
+    const workspaceFileScopeId = `${backend === 'antigravity' ? 'acp' : backend}:${nativeId}`
+    const value = await this.tools(connectionId).call(nativeId, backend, `workspaceFiles/${endpoint}`, { ...args, workspaceFileScopeId }, true)
+    return { ok: true as const, value }
+  }
+
   private tools(connectionId: string): AcpWorkspaceTools {
     const tools = this.workspaceTools.get(connectionId)
     if (!tools) throw new RpcError('ACP_CONNECTION_CLOSED', 'The ACP workspace connection is closed.')

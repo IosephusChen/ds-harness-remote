@@ -675,7 +675,7 @@ channel 内按 messageId 重组，默认最多接受 4 MiB 的完整消息和 8 
 收到确认后将该连接的收发上限提高到 16 MiB。旧 Host 返回 `METHOD_NOT_FOUND` 或
 `FEATURE_NOT_SUPPORTED` 时继续使用 4 MiB。协商对 LAN、P2P、TURN 和 Relay 一致，重连
 重新协商。分片格式和 48 KiB 负载不变，接收端按声明长度将并行重组总预算限制在 32 MiB。
-Relay 上 Host 按连接对编码后的帧限速，突发额度 384 KiB，持续约 1 MiB/s。排队的小响应（不超过 32 KiB）和事件优先于大响应，有大响应等待时最多连续发送 8 条高优先级消息。单条消息的分片不交错。Client 对超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送。
+Relay 上 Host 按连接对编码后的帧限速，Host 突发额度 256 KiB，默认约 1 MiB/s。工作区二进制下载按同一传输连续分块的发送间隔调整：从 1 MiB/s 起，每两个顺畅间隔增加 0.5 MiB/s，最高 3 MiB/s。间隔超过预计编码发送时间的 1.5 倍或本地发送缓冲超过水位时减半，最低 1 MiB/s。更换传输、索引不连续或间隔达到 5 秒时重置。所有消息共享原令牌桶和服务端额度。排队的小响应（不超过 32 KiB）和事件优先于大响应，有大响应等待时最多连续发送 8 条高优先级消息。单条消息的分片不交错。Client 对超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送。
 
 ACP `workspaceFiles/*` 只读调用收到 `RESPONSE_TOO_LARGE` 时可通过 ACP transfer 路径
 重试一次。终端写入等有副作用的调用保留原错误。
@@ -840,6 +840,7 @@ Host 本地显式启用 [DSH Go 蜂巢](design/plugin/functional-design.md#dsh-g
 DSH Go 的 `sessions` 操作以 Unix 毫秒返回 Codex 会话的 `updatedAt`。转换仅在 Go 兼容层执行，原生 `thread/list` 保留上游时间单位。
 Go 使用 `codex/<threadId>`、`claude/<sessionId>` 或 `acp:<backend>/<sessionId>` 作为会话键。ACP 列表沿用网关的毫秒时间戳。恢复前由网关校验后端、会话及工作区，使用原生 `session/load`，失败时不新建会话。每次重新打开都有独立的 `instanceId` 和订阅地址。`attach` 在当前连接找不到会话时返回 `not-live`，客户端可以调用只读的 `preview` 或发送 `open` 并指定 `target.kind=resume`。预览和恢复都通过当前连接的 `dsh/sessionHistory` 校验访问权限并读取近期文本。预览返回 `{events,hasEarlier}`，恢复时先将历史事件写入连接内的订阅流，不重发消息、工具调用或审批。
 `list` 可为已就绪的 ACP 后端附带 `version`（取自本机 CLI 的 `--version` 输出并按后端缓存；探测在后台进行、不阻塞 `list`，结果就绪后由后续 `list` 返回；探测失败或超时省略，后续 `list` 重试，后端重配/重启或缓存过期后重新探测）。ACP 会话的 `open`/`attach` 回执与 `capabilities {key, refreshModels?}` 直接返回适配器实际能力：适配器报告模型时包含 `models`（`{current?,options:[{id,label,group?,groupName?,efforts:[{id,label}]}]}`）与 `effort`（`{current,levels}`）；有模型但无推理强度时 `effort` 为 `{current:null,levels:[]}`，没有模型时不提供 `models`/`effort`；模式选项为空时不提供 `modes`。目录中超出 Hive 字段长度上限的模型或推理强度 ID 直接跳过，不截断成不可切换的值。`model-menu {backend, discover?, refresh?, lang?}` 返回该后端最近一次仍存活会话得到的选项（`models.options`、`effort.levels` 及已有的 `modes.options`；最近会话没有模型或已关闭时返回 `{}`，同后端还有其它存活会话时回退到最近一个），不新建会话、不探测后端。`model {key,model}` 通过原生 `dsh/selectModel` 切换模型并返回 `{kind:"switched",models?,effort?}`；`effort {key,effort}` 为当前模型设置推理强度，`null` 不操作。运行中或未在目录中的目标返回错误，不使用调用方提供的模型或强度值直接调用上游。
+DSH Go 建立链路后可在 `open`、`attach` 中附带正整数 `historyTurns` 历史窗口提示。Host 当前按其有界订阅流返回，接受该字段但不按轮数裁剪，也不改变 `dsh/sessionHistory` 的访问校验。
 Go 只读跟随 Codex 正在生成的回复时，`cancel` 仍返回 `outcome: "unknown"`，可附带 `error: {code: "read-only", message}`，提示用户在发起本轮的客户端停止。只读连接不会发送中断，也不能据此推断本轮已结束。目标过期或没有活动轮次时不附带此提示。
 审批请求 `permission` 使用 `{key,requestId,decision}`。单次决定的 `kind` 为 `allow-once` 或 `reject`，可选的 `optionId` 必须匹配当前请求提供的同名选项。拒绝时可带 `message`。
 蜂巢的 `ask-answer {key,ask,option,text?}` 与聊天卡片共享同一待审批项。两者只有一次响应机会，客户端不能指定上游选项 ID。拒绝说明不转交后端。
@@ -1086,6 +1087,8 @@ Host 的 Bot/Agent 界面模式仅为页面本地偏好，不影响 `api/bot` �
     "harness.remote.v3",
     "harness.remote.transfer.v1",
     "remote.session.list.archive-filter.v1",
+    "remote.session.list.scope.v1",
+    "remote.session.list.pagination.v1",
     "workspace.upload.v1",
     "workspace.upload.binary.v1"
   ]
@@ -1167,6 +1170,8 @@ Host 已启用且实现该后端协议，不代表 CLI 已初始化完成。ACP 
 `remote.session.events.v1` 声明 Host 的 `$events` 流具备真实转发能力（而非缺少 `@deepseek-ai/dsh-api-remotes` 时的空转兜底），会持续推送 `api-session/added|removed|status|activity|error` 事件，且 `session/control` 与 `workspace/list` 语义就绪；Client 据此可停止周期性全量 `session/list` 轮询，改为增量更新并在新建/移除未知根会话时按需同步工作区目录。
 
 `remote.session.list.archive-filter.v1` 声明 Host 已接入本地归档注册表（`workspaceRegistry.archivedSessionIds`），且 `session/list` 支持按需归档筛选与轻量裁剪：显式 `archivedFilter: "active"` 会排除 `archivedSessionIds` 中的会话及其 `origin === "subagent"` 后代（保留已归档会话分叉出的独立活跃会话）；`archivedFilter: "archived"` 仅返回已归档会话；`archivedFilter: "all"` 返回全量会话。对支持该能力的 Client，默认列表请求应显式附带 `archivedFilter: "active"`，查看已归档列表时按需附带 `"archived"`（未宣告该能力时不得发送 `archivedFilter`）。为兼顾未升级客户端与第三方客户端在所有传输路径（含 `Relay` 与 `LAN`/`P2P`/`TURN`）下的「全部 / 已归档 / 取消归档」兼容性，当省略 `archivedFilter` 时，Host 统一默认按 `"all"` 处理；所有以 `"archived"` 或 `"all"` 返回的已归档会话及其 subagent 后代均会被裁剪为仅保留标题（`title` 与 `projections.values.title`），且超过 `2,048` 行预算时严格优先保留未归档活跃根会话。
+
+`remote.session.list.scope.v1` 声明 Host 可在裁剪前按登记工作区读取会话摘要，并明确标识结果是否截断。该能力要求 `session/list` 探测通过，同时可读取归档列表及工作区登记表。Client 仅在当前连接协商了此能力与 `remote.session.list.archive-filter.v1` 后发送 `sessionListScope`。只有还协商了 `remote.session.list.pagination.v1` 才可传入 `limit` 或续页游标。
 
 ### 17.1 工作区类型能力声明（workspaceTypes）
 
@@ -1316,6 +1321,22 @@ Params：
 ```
 
 当 `endpoint === "session/list"` 时，`harness.remote.call` 可选接收外层字段 `archivedFilter?: "active" | "archived" | "all"`（无论 `Relay` 还是非 `Relay` 通道，缺省时统一按 `"all"` 处理以保持旧版及第三方客户端的「全部 / 已归档」视图兼容，支持该能力的客户端默认列表应显式传 `"active"`；已归档行在 `"archived"` / `"all"` 视图中仅保留标题投影）；该字段绝不注入上游 Typert `payload`，对其他 `endpoint` 传入 `archivedFilter` 必须 fail-closed 拒绝并返回 `INVALID_MESSAGE`。
+
+`sessionListScope` 与 `archivedFilter` 同级，省略时保持旧客户端的行为。它只适用于 `session/list`。首页使用 `{args:{}}` 或 `{args:{_request:{}}}`。续页只把上页返回的 `nextCursor` 原样放在 `payload.args._request.cursor`。Remote 消费游标后复用首页对应的空请求，工作区和页大小也不下发给 Harness。
+
+```json
+{
+  "endpoint": "session/list",
+  "payload": { "args": { "_request": {} } },
+  "archivedFilter": "active",
+  "sessionListScope": { "workspaceId": "project-A", "limit": 100 }
+}
+```
+
+- `sessionListScope` 传 `{}` 读取全局，传 `workspaceId` 读取已登记工作区。ID 来自 `workspace/follow`，长度 1 至 128，不含 NUL 和首尾空白。`limit` 可选，取 1 至 2,048 的整数，默认 2,048。
+- Host 在完整目录中按父链处理归档，再核对工作区成员和执行根目录。指定默认环境时以环境主目录为准，不接受客户端路径和成员清单。未知和不可访问的工作区均返回空列表。大目录优先返回根会话，后续页仍可读到其他成员。
+- 成功响应为 `{ok:true,value:{items,truncated,nextCursor?}}`。每页按实际投影后的 UTF-8 JSON 计入分隔符与游标，整个 value 至多 2 MiB。装不下本页但能独立成页的行留给下一页。单行超出整页预算时跳过该行并置 `truncated:true`，继续处理后面的行。只要任意一页发生跳过，最后一页仍会返回 `truncated:true`。仅以 `nextCursor` 是否存在判断能否续页。不要把跳过行的结果当作完整计数，或把单页结果覆盖全局缓存。
+- 游标为不透明字符串，最多 128 字符，与归档筛选、工作区及匹配行次序绑定，不授予访问权限。每页重新核对登记。过期、错用或无效的游标返回 `INVALID_MESSAGE`，丢弃此前部分结果并从首页重新加载。每台 Host 最多同时处理 8 次此类读取，超额返回 `RATE_LIMITED`。扫描中目录失效返回 `HARNESS_UNAVAILABLE`。
 
 `workspace/create` 可在 Host 用户权限下递归创建缺失目录，独立于终端开关。Host 在写入前
 拒绝空路径、NUL、相对路径与根目录；创建和官方注册必须使用完全相同的路径（保留空格及
@@ -1508,6 +1529,11 @@ RPC 时仍收到原有格式。显式字节窗口继续使用原有 RPC。
 Server 下发 `maxUploadBytes` 时以该值为准（不超过 1 GiB）。LAN/P2P 直连每个文件最多 1 GiB。
 Host 不写入文件。
 
+ACP 原文件下载和预览需同时声明 `workspace.download.binary.v1` 和 `workspace.download.acp.v1`。
+客户端在 `workspace.download.open` 中传入 `acp:true` 和带后端前缀的公开会话 ID。Host 将传输绑定到当前
+ACP 连接，首次 stat、逐块读取和最终 stat 都复核会话归属、后端和工作区权限。ACP 禁止 Office 转换。
+缺少能力时沿用 ACP 工具读取，已发起的二进制下载失败后不重开。
+
 Codex 原文件下载和预览需同时声明 `workspace.download.binary.v1` 和 `workspace.download.codex.v1`。
 Host 在原 Codex 线程授权范围内逐块读取二进制数据。缺少任一能力时移动端沿用显式范围的
 `workspaceFiles/readBytes` Base64 响应。二进制传输失败不自动重开或切换协议。
@@ -1518,11 +1544,11 @@ Host 在原 Codex 线程授权范围内逐块读取二进制数据。缺少任�
   LAN/P2P 在 Host 额外声明 `workspace.download.chunk.2m.v1` 时可请求 `chunkBytes:2097152`，
   同样要求描述符原样确认。只有 Host 声明 `workspace.download.chunk.4m.v1` 且本连接已成功协商
   `remote.secure.16m.v1` 时，直连客户端才可请求 `chunkBytes:4194304`。Host 将大块拆成最多
-  1 MiB 的授权读取，逐次核对文件标识和范围。TURN/Relay 沿用原分块。每连接最多两个下载。空文件无需读块。
-- Host 声明 `workspace.download.window.4.v1` 时，LAN/P2P 客户端可在 open 请求中增加
+  1 MiB 的授权读取，逐次核对文件标识和范围。TURN/Relay 对已知至少 4 MiB 的文件，在支持 2 MiB 分块和窗口协商时使用 2 MiB，其他情况沿用原分块。每连接最多两个下载。空文件无需读块。
+- Host 声明 `workspace.download.window.4.v1` 时，LAN/P2P 和 TURN/Relay 客户端可在 open 请求中增加
   `window:4`，描述符必须原样确认。未协商时保持单块串行。协商后客户端按递增索引
   连续请求最多四块（含等待写入的块，最多 16 MiB 原始数据），按序写完一块再补一块。
-  离开直连时停止预取，排空后串行读取。Host 每个下载最多接受四个未完成读取，
+  TURN/Relay 在协商窗口内最多保留两块，切换后先排空超出新上限的请求。若沿用直连协商的 4 MiB 分块或路径未知则按单块读取。Host 每个下载最多接受四个未完成读取，
   超窗拒绝，按序逐块访问网关，关闭或失败后丢弃排队请求。失败不重开下载。
 - `workspace.download.chunk` 接收 `{transferId,index}`，顺序读取不超过已协商块大小的原始
   字节，使用同一二进制响应格式。Host 每块复核路径、文件版本、范围和当前传输额度，
@@ -2013,7 +2039,7 @@ workspace.upload.commit
 
 Host 在认证后的 `harness.transport.describe` 中同时声明 `workspace.download.binary.v1`
 和 `workspace.download.lan.v1` 时，Android 可为至少 1 MiB 的原文件申请独立数据通道。
-Codex 仍需 `workspace.download.codex.v1`。转换后的 Office 文档不使用此通道。
+Codex 仍需 `workspace.download.codex.v1`，ACP 仍需 `workspace.download.acp.v1`。转换后的 Office 文档不使用此通道。
 
 1. Client 在原加密连接调用 `workspace.download.open` 并校验描述符。首块前调用
    `workspace.download.lan.open`，传入 `{sessionId,transferId,address}`。Host 只接受本连接、
