@@ -69413,7 +69413,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     mapToCurve: "function"
   });
   const { prehash } = eddsaOpts;
-  const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
+  const { BASE: BASE2, Fp: Fp2, Fn: Fn2 } = Point;
   const randomBytes19 = eddsaOpts.randomBytes || randomBytes2;
   const adjustScalarBytes3 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
   const domain2 = eddsaOpts.domain || ((data2, ctx, phflag) => {
@@ -69436,7 +69436,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
   }
   function getExtendedPublicKey(secretKey2) {
     const { head, prefix, scalar } = getPrivateScalar(secretKey2);
-    const point = BASE.multiply(scalar);
+    const point = BASE2.multiply(scalar);
     const pointBytes = point.toBytes();
     return { head, prefix, scalar, point, pointBytes };
   }
@@ -69453,7 +69453,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
       msg = prehash(msg);
     const { prefix, scalar, pointBytes } = getExtendedPublicKey(secretKey2);
     const r = hashDomainToScalar(options.context, prefix, msg);
-    const R = BASE.multiply(r).toBytes();
+    const R = BASE2.multiply(r).toBytes();
     const k = hashDomainToScalar(options.context, R, pointBytes, msg);
     const s = Fn2.create(r + k * scalar);
     if (!Fn2.isValid(s))
@@ -69479,7 +69479,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     try {
       A = Point.fromBytes(publicKey, zip215);
       R = Point.fromBytes(r, zip215);
-      SB = BASE.multiplyUnsafe(s);
+      SB = BASE2.multiplyUnsafe(s);
     } catch (error62) {
       return false;
     }
@@ -80827,7 +80827,7 @@ var RelaySendPacer = class {
     for (const wake of pending)
       wake();
   }
-  async consume(bytes, isAlive) {
+  async consume(bytes, isAlive, rate = this.bytesPerSecond) {
     const assertAlive = () => {
       if (this.closed || isAlive !== void 0 && !isAlive()) {
         throw new Error("Relay transport closed");
@@ -80841,13 +80841,13 @@ var RelaySendPacer = class {
       const current = this.now();
       const elapsedMs = Math.max(0, current - this.lastRefillAt);
       this.lastRefillAt = current;
-      this.tokens = Math.min(this.burstBytes, this.tokens + elapsedMs * this.bytesPerSecond / 1e3);
+      this.tokens = Math.min(this.burstBytes, this.tokens + elapsedMs * rate / 1e3);
     };
     refill();
     const target3 = Math.min(cost, this.burstBytes);
     while (this.tokens < target3) {
       const deficit = target3 - this.tokens;
-      const waitMs = Math.max(1, Math.ceil(deficit / this.bytesPerSecond * 1e3));
+      const waitMs = Math.max(1, Math.ceil(deficit / rate * 1e3));
       if (this.customSleep !== void 0) {
         await this.customSleep(waitMs);
       } else {
@@ -83962,7 +83962,7 @@ var WorkspaceDownloads = class {
   member;
   maxUploadBytes;
   chunkBytes;
-  direct2m;
+  supports2m;
   direct4m;
   acpBinary;
   codexBinary;
@@ -83971,7 +83971,7 @@ var WorkspaceDownloads = class {
     if (capabilities.includes(LAN_DOWNLOAD_CAPABILITY))
       this.openLan = openLan;
     this.direct4m = capabilities.includes(WORKSPACE_DOWNLOAD_4M_CAPABILITY);
-    this.direct2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY);
+    this.supports2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY);
     this.windowed = capabilities.includes(WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY);
     this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY);
     this.maxUploadBytes = parseWorkspaceUploadRelayMaxBytes(capabilities);
@@ -84011,15 +84011,20 @@ var WorkspaceDownloads = class {
         throw new RemoteGatewayError("WORKSPACE_CHANGED", "File size changed.");
     };
     check2(expectedBytes ?? 0);
-    const direct = () => {
+    const width = () => {
       const mode2 = this.client.getStats().mode;
-      return mode2 === "LAN" || mode2 === "P2P";
+      if (mode2 === "LAN" || mode2 === "P2P")
+        return WORKSPACE_DOWNLOAD_WINDOW;
+      return mode2 === "Relay" || mode2 === "TURN" ? 2 : 1;
     };
-    const window2 = this.windowed && direct() ? WORKSPACE_DOWNLOAD_WINDOW : void 0;
+    const initialWidth = width();
+    const window2 = this.windowed && initialWidth > 1 ? WORKSPACE_DOWNLOAD_WINDOW : void 0;
+    const direct = initialWidth === WORKSPACE_DOWNLOAD_WINDOW;
     let requestedBytes = this.chunkBytes;
-    if (direct() && this.direct2m)
+    if (this.supports2m && (direct || window2 && (expectedBytes ?? 0) >= 2 * WORKSPACE_DOWNLOAD_2M_BYTES)) {
       requestedBytes = WORKSPACE_DOWNLOAD_2M_BYTES;
-    if (direct() && this.direct4m && this.client.largeMessagesNegotiated)
+    }
+    if (direct && this.direct4m && this.client.largeMessagesNegotiated)
       requestedBytes = WORKSPACE_DOWNLOAD_4M_BYTES;
     const opened = await this.client.rpc("workspace.download.open", {
       sessionId,
@@ -84056,7 +84061,8 @@ var WorkspaceDownloads = class {
       let next = 0;
       for (let offset2 = 0, index = 0; offset2 < totalBytes; index += 1) {
         check2(totalBytes);
-        const capacity = window2 && direct() ? window2 : 1;
+        const currentWidth = width();
+        const capacity = !window2 || currentWidth === 2 && step > WORKSPACE_DOWNLOAD_2M_BYTES ? 1 : currentWidth;
         while (pending.length < capacity && next * step < totalBytes)
           pending.push(fetchChunk(next++));
         const result = await pending.shift();
@@ -140468,6 +140474,41 @@ function errorResponse2(requestId2, error62) {
   );
 }
 
+// packages/plugin/src/relay-download-rate.ts
+var BASE = 1024 * 1024;
+var MAX = 3 * BASE;
+var RelayDownloadRate = class {
+  last;
+  rate = BASE;
+  steady = 0;
+  get bytesPerSecond() {
+    return this.rate;
+  }
+  begin(message, now = performance.now()) {
+    if (message.type !== "rpc.response") return;
+    const result = message.payload?.result;
+    if (result?.kind !== "workspace.binary.chunk" || !(result.data instanceof Uint8Array) || typeof result.transferId !== "string" || typeof result.index !== "number") return;
+    const previous = this.last;
+    this.last = { id: result.transferId, index: result.index, started: now, bytes: result.data.byteLength };
+    if (!previous || previous.id !== result.transferId || previous.index + 1 !== result.index || now - previous.started >= 5e3) {
+      this.rate = BASE;
+      this.steady = 0;
+    } else {
+      const budget = previous.bytes * 4 / 3 * 1e3 / this.rate;
+      if (now - previous.started > budget * 1.5) this.backoff();
+      else if (++this.steady >= 2) {
+        this.rate = Math.min(MAX, this.rate + BASE / 2);
+        this.steady = 0;
+      }
+    }
+    return this;
+  }
+  backoff() {
+    this.steady = 0;
+    this.rate = Math.max(BASE, this.rate / 2);
+  }
+};
+
 // packages/plugin/src/server-connection.ts
 import { createHash as createHash10 } from "node:crypto";
 
@@ -141359,7 +141400,7 @@ var HostServerConnection = class {
       tunnel.transport = "relay";
     }
     const mode2 = viaWebRtc ? tunnel.transportMode ?? (tunnel.transport === "turn" ? "TURN" : tunnel.transport === "lan" ? "LAN" : "P2P") : "Relay";
-    const transmit = viaWebRtc ? (ciphertext) => tunnel.rtc.send(ciphertext) : (ciphertext) => this.sendRelay(tunnel, ciphertext);
+    const transmit = viaWebRtc ? (ciphertext) => tunnel.rtc.send(ciphertext) : (ciphertext, download) => this.sendRelay(tunnel, ciphertext, download);
     const allowTransportUpgrade = this.rtcFactoryProvider !== void 0 && !this.config.forceRelay && this.tunnelAllowsWebRtc(tunnel);
     const channel = new ServerNoiseChannel(tunnel, transmit, async () => {
       if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
@@ -141917,7 +141958,7 @@ var HostServerConnection = class {
       transport
     });
   }
-  async sendRelay(tunnel, ciphertext) {
+  async sendRelay(tunnel, ciphertext, download) {
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
     }
@@ -141935,11 +141976,14 @@ var HostServerConnection = class {
     const wireFrame = usingDataSocket ? encodeRelayDataFrame(createRelayDataFrame("relay", relayPayload), this.controlFrameLimits) : encodeControlFrame(createControlFrame("relay", relayPayload), this.controlFrameLimits);
     const wireBytes = Buffer.byteLength(wireFrame, "utf8");
     const pacer = tunnel.relayPacer ??= new RelaySendPacer({ burstBytes: HOST_RELAY_WINDOW_BYTES });
+    const highWaterBytes = Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes);
+    if (download && (socket.bufferedAmount ?? 0) > highWaterBytes) download.backoff();
     await pacer.consume(
       wireBytes,
-      () => this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.channel !== void 0 && socket.readyState === 1
+      () => this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.channel !== void 0 && socket.readyState === 1,
+      download?.bytesPerSecond
     );
-    await waitForRelayCapacity(socket, { highWaterBytes: Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes) });
+    await waitForRelayCapacity(socket, { highWaterBytes });
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
     }
@@ -142308,6 +142352,7 @@ var ServerNoiseChannel = class {
   get maxUploadBytes() {
     return this.tunnel.maxUploadBytes;
   }
+  downloadRate = new RelayDownloadRate();
   sends = new SerialSend(() => 2 * this.outgoing.maxMessageBytes);
   security;
   peerDeviceId;
@@ -142427,6 +142472,7 @@ var ServerNoiseChannel = class {
       try {
         if (this.closed) throw new Error("secure channel is closed");
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error("Control lease expired");
+        const download = this.mode === "Relay" ? this.downloadRate.begin(message) : void 0;
         for (const plaintext of this.outgoing.encode(encoded)) {
           if (this.tunnel.share && !this.tunnel.share.valid()) throw new Error("Share lease expired");
           if (this.closed) throw new Error("Secure channel closed");
@@ -142435,7 +142481,7 @@ var ServerNoiseChannel = class {
           if (this.transmitSequenced !== void 0) {
             await this.transmitSequenced(frameCounter, ciphertext);
           } else {
-            await this.transmit(ciphertext);
+            await this.transmit(ciphertext, download);
           }
         }
       } catch (error62) {

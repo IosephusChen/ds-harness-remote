@@ -675,7 +675,7 @@ channel 内按 messageId 重组，默认最多接受 4 MiB 的完整消息和 8 
 收到确认后将该连接的收发上限提高到 16 MiB。旧 Host 返回 `METHOD_NOT_FOUND` 或
 `FEATURE_NOT_SUPPORTED` 时继续使用 4 MiB。协商对 LAN、P2P、TURN 和 Relay 一致，重连
 重新协商。分片格式和 48 KiB 负载不变，接收端按声明长度将并行重组总预算限制在 32 MiB。
-Relay 上 Host 按连接对编码后的帧限速，突发额度 384 KiB，持续约 1 MiB/s。排队的小响应（不超过 32 KiB）和事件优先于大响应，有大响应等待时最多连续发送 8 条高优先级消息。单条消息的分片不交错。Client 对超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送。
+Relay 上 Host 按连接对编码后的帧限速，Host 突发额度 256 KiB，默认约 1 MiB/s。工作区二进制下载按同一传输连续分块的发送间隔调整：从 1 MiB/s 起，每两个顺畅间隔增加 0.5 MiB/s，最高 3 MiB/s。间隔超过预计编码发送时间的 1.5 倍或本地发送缓冲超过水位时减半，最低 1 MiB/s。更换传输、索引不连续或间隔达到 5 秒时重置。所有消息共享原令牌桶和服务端额度。排队的小响应（不超过 32 KiB）和事件优先于大响应，有大响应等待时最多连续发送 8 条高优先级消息。单条消息的分片不交错。Client 对超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送。
 
 ACP `workspaceFiles/*` 只读调用收到 `RESPONSE_TOO_LARGE` 时可通过 ACP transfer 路径
 重试一次。终端写入等有副作用的调用保留原错误。
@@ -1522,11 +1522,11 @@ Host 在原 Codex 线程授权范围内逐块读取二进制数据。缺少任�
   LAN/P2P 在 Host 额外声明 `workspace.download.chunk.2m.v1` 时可请求 `chunkBytes:2097152`，
   同样要求描述符原样确认。只有 Host 声明 `workspace.download.chunk.4m.v1` 且本连接已成功协商
   `remote.secure.16m.v1` 时，直连客户端才可请求 `chunkBytes:4194304`。Host 将大块拆成最多
-  1 MiB 的授权读取，逐次核对文件标识和范围。TURN/Relay 沿用原分块。每连接最多两个下载。空文件无需读块。
-- Host 声明 `workspace.download.window.4.v1` 时，LAN/P2P 客户端可在 open 请求中增加
+  1 MiB 的授权读取，逐次核对文件标识和范围。TURN/Relay 对已知至少 4 MiB 的文件，在支持 2 MiB 分块和窗口协商时使用 2 MiB，其他情况沿用原分块。每连接最多两个下载。空文件无需读块。
+- Host 声明 `workspace.download.window.4.v1` 时，LAN/P2P 和 TURN/Relay 客户端可在 open 请求中增加
   `window:4`，描述符必须原样确认。未协商时保持单块串行。协商后客户端按递增索引
   连续请求最多四块（含等待写入的块，最多 16 MiB 原始数据），按序写完一块再补一块。
-  离开直连时停止预取，排空后串行读取。Host 每个下载最多接受四个未完成读取，
+  TURN/Relay 在协商窗口内最多保留两块，切换后先排空超出新上限的请求。若沿用直连协商的 4 MiB 分块或路径未知则按单块读取。Host 每个下载最多接受四个未完成读取，
   超窗拒绝，按序逐块访问网关，关闭或失败后丢弃排队请求。失败不重开下载。
 - `workspace.download.chunk` 接收 `{transferId,index}`，顺序读取不超过已协商块大小的原始
   字节，使用同一二进制响应格式。Host 每块复核路径、文件版本、范围和当前传输额度，

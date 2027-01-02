@@ -37,7 +37,7 @@ export class WorkspaceDownloads {
   private readonly member: boolean
   private readonly maxUploadBytes?: number
   private readonly chunkBytes?: number
-  private readonly direct2m: boolean
+  private readonly supports2m: boolean
   private readonly direct4m: boolean
   readonly acpBinary: boolean
   readonly codexBinary: boolean
@@ -49,7 +49,7 @@ export class WorkspaceDownloads {
   ) {
     if (capabilities.includes(LAN_DOWNLOAD_CAPABILITY)) this.openLan = openLan
     this.direct4m = capabilities.includes(WORKSPACE_DOWNLOAD_4M_CAPABILITY)
-    this.direct2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY)
+    this.supports2m = capabilities.includes(WORKSPACE_DOWNLOAD_2M_CAPABILITY)
     this.windowed = capabilities.includes(WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY)
     this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY)
     this.maxUploadBytes = parseWorkspaceUploadRelayMaxBytes(capabilities)
@@ -85,14 +85,20 @@ export class WorkspaceDownloads {
       if (expectedBytes !== undefined && total !== expectedBytes) throw new RemoteGatewayError('WORKSPACE_CHANGED', 'File size changed.')
     }
     check(expectedBytes ?? 0)
-    const direct = () => {
+    const width = () => {
       const mode = this.client.getStats().mode
-      return mode === 'LAN' || mode === 'P2P'
+      if (mode === 'LAN' || mode === 'P2P') return WORKSPACE_DOWNLOAD_WINDOW
+      return mode === 'Relay' || mode === 'TURN' ? 2 : 1
     }
-    const window = this.windowed && direct() ? WORKSPACE_DOWNLOAD_WINDOW : undefined
+    const initialWidth = width()
+    const window = this.windowed && initialWidth > 1 ? WORKSPACE_DOWNLOAD_WINDOW : undefined
+    const direct = initialWidth === WORKSPACE_DOWNLOAD_WINDOW
     let requestedBytes = this.chunkBytes
-    if (direct() && this.direct2m) requestedBytes = WORKSPACE_DOWNLOAD_2M_BYTES
-    if (direct() && this.direct4m && this.client.largeMessagesNegotiated) requestedBytes = WORKSPACE_DOWNLOAD_4M_BYTES
+    // Relayed messages share the interactive channel. Only batch known large files.
+    if (this.supports2m && (direct || (window && (expectedBytes ?? 0) >= 2 * WORKSPACE_DOWNLOAD_2M_BYTES))) {
+      requestedBytes = WORKSPACE_DOWNLOAD_2M_BYTES
+    }
+    if (direct && this.direct4m && this.client.largeMessagesNegotiated) requestedBytes = WORKSPACE_DOWNLOAD_4M_BYTES
     const opened = await this.client.rpc<{ transferId?: unknown }>('workspace.download.open', {
       sessionId, path, ...(request.acp && { acp: true }), ...(window && { window }), ...(requestedBytes && { chunkBytes: requestedBytes }), ...(render && { office: render.office }),
     }, signal, render && { timeoutMs: render.timeoutMs })
@@ -124,7 +130,8 @@ export class WorkspaceDownloads {
       for (let offset = 0, index = 0; offset < totalBytes; index += 1) {
         check(totalBytes)
         // Refill only after the previous write. Drain outstanding reads if the carrier changes.
-        const capacity = window && direct() ? window : 1
+        const currentWidth = width()
+        const capacity = !window || (currentWidth === 2 && step > WORKSPACE_DOWNLOAD_2M_BYTES) ? 1 : currentWidth
         while (pending.length < capacity && next * step < totalBytes) pending.push(fetchChunk(next++))
         const result = await pending.shift()!
         if ('error' in result) throw result.error
