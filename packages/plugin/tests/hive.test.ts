@@ -1656,4 +1656,218 @@ describe('DSH Go Hive', () => {
     expect(acp.callHive.mock.calls.filter(([req]) => (req as { method: string }).method === 'dsh/sessionModels')).toHaveLength(1)
     hive.close()
   })
+
+  it('discards a late refreshModels response after a newer model selection', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let current = 'm2'
+    let effort: string | undefined = 'low'
+    let sessionModelsCalls = 0
+    let releaseStale: ((value: unknown) => void) | undefined
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method, params = {} } = input as { method: string; params?: Record<string, unknown> }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') {
+        sessionModelsCalls++
+        if (sessionModelsCalls === 2) return new Promise(resolve => { releaseStale = resolve })
+        return acpModelCatalog(current, effort)
+      }
+      if (method === 'dsh/selectModel') {
+        current = String(params.model)
+        effort = undefined
+        return { selected: { provider: 'opencode', model: current } }
+      }
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    const { key } = opened.result as { key: string }
+    const stale = send({ op: 'capabilities', key, refreshModels: true })
+    await vi.waitFor(() => expect(releaseStale).toBeTypeOf('function'))
+    expect(await send({ op: 'model', key, model: 'm1' })).toMatchObject({
+      ok: true, result: { kind: 'switched', models: { current: 'm1' } },
+    })
+    releaseStale?.(acpModelCatalog('m2', 'low'))
+    expect(await stale).toMatchObject({
+      ok: true, result: { models: { current: 'm1' }, effort: { current: null, levels: [] } },
+    })
+    expect(await send({ op: 'capabilities', key })).toMatchObject({
+      ok: true, result: { models: { current: 'm1' }, effort: { current: null, levels: [] } },
+    })
+    expect(await send({ op: 'attach', key, feed: true })).toMatchObject({
+      ok: true, result: { capabilities: { models: { current: 'm1' } } },
+    })
+    hive.close()
+  })
+
+  it('keeps adapter-confirmed effort levels when a model switch refresh is stale', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let current = 'm1'
+    let effort: string | undefined
+    let stale = false
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method } = input as { method: string }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') {
+        if (stale) {
+          stale = false
+          return acpModelCatalog('m1')
+        }
+        return acpModelCatalog(current, effort)
+      }
+      if (method === 'dsh/selectModel') {
+        current = 'm2'
+        effort = 'low'
+        stale = true
+        return { selected: { provider: 'opencode', model: 'm2', reasoningEffort: 'low' } }
+      }
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    expect(opened).toMatchObject({ ok: true, result: { capabilities: { models: { current: 'm1' } } } })
+    const { key } = opened.result as { key: string }
+    expect(await send({ op: 'model', key, model: 'm2' })).toMatchObject({
+      ok: true,
+      result: {
+        kind: 'switched',
+        models: { current: 'm2' },
+        effort: { current: 'low', levels: [{ id: 'low' }, { id: 'high' }] },
+      },
+    })
+    expect(await send({ op: 'capabilities', key })).toMatchObject({
+      ok: true,
+      result: { models: { current: 'm2' }, effort: { current: 'low', levels: [{ id: 'low' }, { id: 'high' }] } },
+    })
+    expect(acp.callHive.mock.calls.filter(([req]) => (req as { method: string }).method === 'dsh/sessionModels')).toHaveLength(3)
+    hive.close()
+  })
+
+  it('clears the model menu when the recent catalog is empty or its session closes', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let catalog: unknown = acpModelCatalog('m2', 'low')
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method } = input as { method: string }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') return catalog
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    expect(opened).toMatchObject({ ok: true })
+    const { key } = opened.result as { key: string }
+    expect(await send({ op: 'model-menu', backend: 'acp:opencode' })).toMatchObject({
+      ok: true, result: { models: { options: [{ id: 'm1' }, { id: 'm2' }] } },
+    })
+
+    catalog = { current: { provider: 'opencode', model: 'm2' }, routable: false, failures: [], groups: [] }
+    const emptyCaps = await send({ op: 'capabilities', key, refreshModels: true })
+    expect(emptyCaps).toMatchObject({ ok: true })
+    if (!emptyCaps.ok) throw new Error('unreachable')
+    expect(emptyCaps.result).not.toHaveProperty('models')
+    expect(emptyCaps.result).not.toHaveProperty('effort')
+    expect(await send({ op: 'model-menu', backend: 'acp:opencode' })).toEqual({ ok: true, result: {} })
+
+    catalog = acpModelCatalog('m2', 'low')
+    expect(await send({ op: 'capabilities', key, refreshModels: true })).toMatchObject({ ok: true })
+    expect(await send({ op: 'model-menu', backend: 'acp:opencode' })).toMatchObject({
+      ok: true, result: { models: { options: [{ id: 'm1' }, { id: 'm2' }] } },
+    })
+    expect(await send({ op: 'close', key })).toMatchObject({ ok: true })
+    expect(await send({ op: 'model-menu', backend: 'acp:opencode' })).toEqual({ ok: true, result: {} })
+    hive.close()
+  })
+
+  it('skips model and effort ids that exceed Hive limits instead of truncating them', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    const longModel = 'm'.repeat(300)
+    const longEffort = 'e'.repeat(200)
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method } = input as { method: string }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') {
+        return {
+          current: { provider: 'opencode', model: 'm1', reasoningEffort: 'high' },
+          routable: true,
+          failures: [],
+          groups: [{
+            id: 'opencode',
+            name: 'OpenCode',
+            models: [
+              {
+                id: 'm1',
+                name: 'Model One',
+                reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: longEffort, name: 'Long effort' }] },
+              },
+              { id: longModel, name: 'Long model' },
+            ],
+          }],
+        }
+      }
+      return {}
+    })
+    const opened = await hive.call(envelope({
+      op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' },
+    }))
+    if (!opened.ok) throw new Error('unreachable')
+    const caps = (opened.result as {
+      capabilities: { models?: { options: unknown[] }; effort?: unknown }
+    }).capabilities
+    expect(caps.models?.options).toEqual([{
+      id: 'm1',
+      label: 'Model One',
+      group: 'opencode',
+      groupName: 'OpenCode',
+      efforts: [{ id: 'high', label: 'High' }],
+    }])
+    expect(caps.effort).toEqual({ current: 'high', levels: [{ id: 'high', label: 'High' }] })
+    expect(JSON.stringify(caps)).not.toContain(longModel.slice(0, 256))
+    expect(JSON.stringify(caps)).not.toContain(longEffort.slice(0, 128))
+    hive.close()
+  })
+
+  it('refreshes the catalog when an ACP model update cannot be described by the cached catalog', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let current = 'm1'
+    let effort: string | undefined
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method } = input as { method: string }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') return acpModelCatalog(current, effort)
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    expect(opened).toMatchObject({ ok: true, result: { capabilities: { models: { current: 'm1' } } } })
+    const { key } = opened.result as { key: string }
+    current = 'm2'
+    effort = 'low'
+    hive.consumeAcp({
+      streamId: 'session:s',
+      frame: {
+        method: 'session/update',
+        params: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'model_selection',
+            selected: { provider: 'opencode', model: 'm2', reasoningEffort: 'low' },
+          },
+        },
+      },
+    })
+    await vi.waitFor(async () => {
+      expect(await send({ op: 'capabilities', key })).toMatchObject({
+        ok: true,
+        result: {
+          models: { current: 'm2' },
+          effort: { current: 'low', levels: [{ id: 'low' }, { id: 'high' }] },
+        },
+      })
+    })
+    hive.close()
+  })
 })

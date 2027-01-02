@@ -36,7 +36,7 @@ import {
   type RoomSeatChangeRequest,
 } from './host-session.js'
 import { openHiveSession, type SessionOpenContext } from './host-session-open.js'
-import { dispatchHiveRequest, type DispatchContext } from './host-dispatch.js'
+import { dispatchHiveRequest, refreshSessionModels, type DispatchContext } from './host-dispatch.js'
 
 // Bound individual frames, not the transcript. A single larger event travels
 // alone. The sender awaits the carrier between pages and observes cancellation.
@@ -75,7 +75,7 @@ export class HiveHost {
   private readonly rooms = new Map<string, Room>()
   private readonly sessions = new Map<string, Session>()
   private readonly streams = new Map<string, Session>()
-  private readonly modelMenus = new Map<string, unknown>()
+  private readonly modelMenus = new Map<string, Session>()
   private readonly lifetime = new AbortController()
   private opening = false
   private closed = false
@@ -221,7 +221,8 @@ export class HiveHost {
       const pending = session.approvals.size
       const busy = session.busy
       const mode = session.mode
-      session.acpFrame(data.frame.method, record(data.frame.params))
+      const refreshModels = session.acpFrame(data.frame.method, record(data.frame.params))
+      if (refreshModels) void refreshSessionModels(this.dispatchContext(), session)
       if (session.syntheticBypass && !session.canBypass) {
         this.changeBypass(session, false)
         return true
@@ -432,6 +433,8 @@ export class HiveHost {
     session.syntheticBypass = false
     session.bypassGeneration++
     if (this.sessions.get(session.key) === session) this.sessions.delete(session.key)
+    const backend = session.agent.acp
+    if (backend && this.modelMenus.get(backend) === session) this.modelMenus.delete(backend)
     this.streams.delete(session.streamId)
     if (session.agent.acp && this.streams.get('session:' + session.sessionId) === session) {
       this.streams.delete('session:' + session.sessionId)
@@ -683,9 +686,7 @@ export class HiveHost {
 
   private async open(agent: Agent, target: OpenTarget, mode?: DirectMode, forRoom = false, claim?: Claim) {
     const session = await openHiveSession(this.openContext(), agent, target, mode, forRoom, claim)
-    if (session.agent.acp && session.models?.options.length) {
-      this.modelMenus.set(session.agent.acp, session.modelMenu())
-    }
+    if (session.agent.acp) this.modelMenus.set(session.agent.acp, session)
     return session
   }
 

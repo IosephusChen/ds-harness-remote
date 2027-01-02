@@ -34,9 +34,11 @@ function readyAcp(): CursorAcpLike {
 }
 
 describe('AcpRemoteGateway backend versions', () => {
-  it('retries a version probe that resolved undefined', async () => {
+  it('reports known versions without waiting for a slow probe', async () => {
     probeBackendVersionMock.mockReset()
-    probeBackendVersionMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce('2.7.0')
+    let releaseProbe: ((value: string | undefined) => void) | undefined
+    const pending = new Promise<string | undefined>(resolve => { releaseProbe = resolve })
+    probeBackendVersionMock.mockReturnValueOnce(pending)
     const gateway = new AcpRemoteGateway({
       enabled: true,
       backends: [{ id: 'claude', enabled: true, command: 'fixture', args: [] }],
@@ -44,10 +46,68 @@ describe('AcpRemoteGateway backend versions', () => {
     await gateway.start()
     try {
       expect(await gateway.backendVersions()).toEqual({})
-      expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
-      expect(probeBackendVersionMock).toHaveBeenCalledTimes(2)
+      releaseProbe?.('2.7.0')
+      await vi.waitFor(async () => {
+        expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
+      })
+      expect(probeBackendVersionMock).toHaveBeenCalledTimes(1)
     } finally {
       await gateway.close()
+    }
+  })
+
+  it('retries a failed probe on a later list', async () => {
+    probeBackendVersionMock.mockReset()
+    probeBackendVersionMock.mockResolvedValueOnce(undefined).mockResolvedValue('2.7.0')
+    const gateway = new AcpRemoteGateway({
+      enabled: true,
+      backends: [{ id: 'claude', enabled: true, command: 'fixture', args: [] }],
+    }, silentLogger(), () => readyAcp())
+    await gateway.start()
+    try {
+      await vi.waitFor(async () => {
+        expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
+      })
+      await vi.waitFor(() => expect(probeBackendVersionMock.mock.calls.length).toBeGreaterThanOrEqual(2))
+    } finally {
+      await gateway.close()
+    }
+  })
+
+  it('re-probes after reconfigure and after the cached version expires', async () => {
+    probeBackendVersionMock.mockReset()
+    probeBackendVersionMock.mockResolvedValue('2.7.0')
+    const now = vi.spyOn(Date, 'now')
+    try {
+      now.mockReturnValue(1_000)
+      const config = {
+        enabled: true,
+        backends: [{ id: 'claude', enabled: true, command: 'fixture', args: [] }],
+      }
+      const gateway = new AcpRemoteGateway(config, silentLogger(), () => readyAcp())
+      await gateway.start()
+      try {
+        await vi.waitFor(async () => {
+          expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
+        })
+        const afterStart = probeBackendVersionMock.mock.calls.length
+        now.mockReturnValue(1_000 + 6 * 60_000)
+        expect(await gateway.backendVersions()).toEqual({})
+        await vi.waitFor(async () => {
+          expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
+        })
+        expect(probeBackendVersionMock.mock.calls.length).toBe(afterStart + 1)
+
+        await gateway.reconfigure({ ...config, backends: [{ ...config.backends[0]!, command: 'next' }] })
+        await vi.waitFor(async () => {
+          expect(await gateway.backendVersions()).toEqual({ claude: '2.7.0' })
+        })
+        expect(probeBackendVersionMock.mock.calls.length).toBe(afterStart + 2)
+      } finally {
+        await gateway.close()
+      }
+    } finally {
+      now.mockRestore()
     }
   })
 })

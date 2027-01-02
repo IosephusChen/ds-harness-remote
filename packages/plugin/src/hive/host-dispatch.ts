@@ -57,7 +57,7 @@ export interface DispatchContext {
   readonly sessions: Map<string, Session>
   readonly streams: Map<string, Session>
   readonly submissions: CodexSubmissions
-  readonly modelMenus: Map<string, unknown>
+  readonly modelMenus: Map<string, Session>
   readonly peerDeviceId: string
   isClosed(): boolean
   isDirectGo(): boolean
@@ -393,20 +393,29 @@ async function handleSessionMode(
   return { mode: session.mode, synthetic: session.syntheticBypass }
 }
 
-async function refreshSessionModels(ctx: DispatchContext, session: Session) {
+export async function refreshSessionModels(ctx: DispatchContext, session: Session): Promise<boolean> {
   const backend = session.agent.acp
-  if (!backend || !ctx.acp) return
+  if (!backend || !ctx.acp) return false
+  const live = () => !ctx.isClosed() && ctx.sessions.get(session.key) === session
+  if (!live()) return false
+  const refresh = session.beginModelRefresh()
+  let models: unknown
   try {
-    const models = await ctx.acp.callHive({
+    models = await ctx.acp.callHive({
       method: 'dsh/sessionModels',
       params: { backend, sessionId: session.sessionId },
     })
-    if (ctx.isClosed() || ctx.sessions.get(session.key) !== session) return
-    session.setModels(models)
   } catch {
+    if (!live() || !session.canApplyModelRefresh(refresh)) return false
     session.modelsChecked = true
+    return false
   }
-  if (session.models?.options.length) ctx.modelMenus.set(backend, session.modelMenu())
+  if (!live() || !session.canApplyModelRefresh(refresh)) return false
+  const before = JSON.stringify([session.models, session.effort])
+  session.setModels(models)
+  if (before !== JSON.stringify([session.models, session.effort])) session.state()
+  ctx.modelMenus.set(backend, session)
+  return true
 }
 
 async function handleSessionCapabilities(
@@ -428,7 +437,18 @@ function handleModelMenu(ctx: DispatchContext, req: Extract<HiveRequest, { op: '
   } catch {
     return {}
   }
-  return agent.acp ? ctx.modelMenus.get(agent.acp) ?? {} : {}
+  const backend = agent.acp
+  if (!backend) return {}
+  const recent = ctx.modelMenus.get(backend)
+  if (recent && ctx.sessions.get(recent.key) === recent) return recent.modelMenu()
+  ctx.modelMenus.delete(backend)
+  let fallback: Session | undefined
+  for (const session of ctx.sessions.values()) {
+    if (session.agent.acp === backend) fallback = session
+  }
+  if (!fallback) return {}
+  ctx.modelMenus.set(backend, fallback)
+  return fallback.modelMenu()
 }
 
 async function changeHiveModel(
@@ -441,7 +461,6 @@ async function changeHiveModel(
   if (!backend || !ctx.acp) throw new ModelChangeRefused()
   if (session.busy || session.pendingSubmit) throw new ModelChangeRefused('busy')
   const live = () => !ctx.isClosed() && ctx.sessions.get(session.key) === session
-  const before = JSON.stringify([session.models, session.effort])
   let reply: unknown
   try {
     reply = await ctx.acp.callHive({
@@ -457,16 +476,21 @@ async function changeHiveModel(
     throw new ModelChangeRefused()
   }
   if (!live()) throw new ModelChangeRefused()
-  await refreshSessionModels(ctx, session)
-  if (!live()) throw new ModelChangeRefused()
   const selected = record(record(reply).selected)
   const nextModel = string(selected.model) ?? model
   const nextEffort = string(selected.reasoningEffort) ?? reasoningEffort
-  if (session.models?.current !== nextModel || (nextEffort !== undefined && session.effort?.current !== nextEffort)) {
-    session.noteModelSelection(nextModel, nextEffort)
+  const aligned = () => session.models?.current === nextModel
+    && (nextEffort === undefined || session.effort?.current === nextEffort)
+  await refreshSessionModels(ctx, session)
+  if (!live()) throw new ModelChangeRefused()
+  if (!aligned()) {
+    // The catalog read may have raced the selection. Retry once rather than
+    // dropping effort levels that only the adapter can report.
+    await refreshSessionModels(ctx, session)
+    if (!live()) throw new ModelChangeRefused()
   }
-  if (before !== JSON.stringify([session.models, session.effort])) session.state()
-  if (session.models?.options.length) ctx.modelMenus.set(backend, session.modelMenu())
+  if (!aligned() && session.noteModelSelection(nextModel, nextEffort)) session.state()
+  ctx.modelMenus.set(backend, session)
   return session.models?.options.length
     ? {
         kind: 'switched' as const,

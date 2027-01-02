@@ -194,6 +194,9 @@ export class Session {
   models?: HiveModelsCapability
   effort?: HiveEffortCapability
   modelsChecked = false
+  private modelEpoch = 0
+  private modelRefreshSequence = 0
+  private activeModelRefresh = 0
   modeChange: 'idle' | 'pending' | 'unconfirmed' = 'idle'
   native?: DshSession
   room?: Room
@@ -252,10 +255,23 @@ export class Session {
     this.modelsChecked = true
     this.models = next.models
     this.effort = next.effort
+    this.modelEpoch++
+  }
+
+  beginModelRefresh() {
+    this.activeModelRefresh = ++this.modelRefreshSequence
+    return { epoch: this.modelEpoch, token: this.activeModelRefresh }
+  }
+
+  canApplyModelRefresh(refresh: { epoch: number; token: number }) {
+    return this.activeModelRefresh === refresh.token && this.modelEpoch === refresh.epoch
   }
 
   noteModelSelection(model: string | undefined, reasoningEffort?: string) {
     if (!model || !this.models?.options.length) return false
+    // A model update that omits the effort keeps the current effort when the
+    // selected model did not change.
+    if (reasoningEffort === undefined && this.models.current === model) return false
     const option = this.models.options.find(item => item.id === model)
     if (!option) return false
     const levels = option.efforts
@@ -267,7 +283,9 @@ export class Session {
         : null,
       levels: levels.map(level => ({ ...level })),
     }
-    return previous !== JSON.stringify([this.models.current, this.effort])
+    if (previous === JSON.stringify([this.models.current, this.effort])) return false
+    this.modelEpoch++
+    return true
   }
 
   get settingsModes() {
@@ -313,35 +331,38 @@ export class Session {
     this.state()
   }
 
-  acpFrame(method: string, params: JsonRecord) {
+  acpFrame(method: string, params: JsonRecord): boolean {
     if (method === 'session/request_permission') {
       const tool = record(params.toolCall)
       const handle = params.requestHandle
       if (typeof handle !== 'string' || !handle || this.approvals.has(handle) || this.consumed.has(handle) ||
-        (params.sessionId !== undefined && params.sessionId !== this.sessionId)) return
+        (params.sessionId !== undefined && params.sessionId !== this.sessionId)) return false
       if (this.busy && isOrdinaryToolPermission(params)) this.eligible.add(handle)
       this.permission(handle, tool.title, tool.toolCallId, tool.kind, params.options)
-      return
+      return false
     }
-    if (method !== 'session/update') return
+    if (method !== 'session/update') return false
     const update = record(params.update ?? params)
     const kind = update.sessionUpdate ?? update.type
     if (kind === 'current_mode_update') {
       this.nativeMode = this.options.find(option => option.id === update.currentModeId)?.id
       this.state()
-      return
+      return false
     }
     if (kind === 'model_selection' || kind === 'current_model_update') {
       const selected = record(update.selected)
       const model = kind === 'model_selection' ? string(selected.model) : string(update.currentModelId)
       const reasoningEffort = kind === 'model_selection' ? string(selected.reasoningEffort) : undefined
+      const option = this.models?.options.find(item => item.id === model)
+      const refresh = !this.models || !option || this.models.current !== model
+        || (reasoningEffort !== undefined && !option.efforts.some(level => level.id === reasoningEffort))
       if (this.noteModelSelection(model, reasoningEffort)) this.state()
-      return
+      return refresh
     }
-    if (!this.busy) return
+    if (!this.busy) return false
     if (kind === 'agent_message_chunk' || kind === 'agent_message') {
       const delta = extractText(update)
-      if (!delta) return
+      if (!delta) return false
       this.answer = (this.answer + delta).slice(-128 * 1024)
       this.delta(String(this.turn), delta)
     } else if (kind === 'prompt_completed' || kind === 'prompt_failed') {
@@ -349,6 +370,7 @@ export class Session {
       const outcome = piPromptOutcome(kind, update)
       this.finish(outcome.kind === 'completed' ? 'completed' : outcome.kind === 'aborted' ? 'cancelled' : 'failed')
     }
+    return false
   }
 
   private permission(handle: unknown, title: unknown, callId: unknown, toolName: unknown, upstream?: unknown) {

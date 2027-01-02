@@ -132504,6 +132504,7 @@ var DETACHED_ACP_APPROVAL_METHODS = /* @__PURE__ */ new Set([
 ]);
 var BACKEND_STABLE_MS = 3e4;
 var DEFAULT_RESTART_DELAYS_MS2 = [1e3, 2e3, 4e3, 8e3, 15e3];
+var BACKEND_VERSION_TTL_MS = 5 * 6e4;
 var STRICT_CATALOG_BACKENDS2 = /* @__PURE__ */ new Set(["pi", "claude", "opencode", "hermes", "kimi", "copilot"]);
 var ACP_DIRECTORY_ENTRY_LIMIT = 500;
 var MAX_BUFFERED_ACP_FRAMES = 200;
@@ -132721,24 +132722,37 @@ var AcpRemoteGateway = class {
     return list2;
   }
   async backendVersions() {
-    const entries = await Promise.all(this.availableBackends().map(async (id7) => {
+    const entries = this.availableBackends().map((id7) => {
       const instance = this.backendInstances.get(id7);
       if (!instance) return void 0;
-      const version3 = await this.cachedBackendVersion(id7, instance.binary);
-      return version3 === void 0 ? void 0 : [id7, version3];
-    }));
+      const cached2 = this.backendVersionCache.get(id7);
+      const expired = cached2?.binary === instance.binary && Date.now() - cached2.at > BACKEND_VERSION_TTL_MS;
+      if (cached2?.binary !== instance.binary || expired) {
+        if (expired) this.backendVersionCache.delete(id7);
+        void this.primeBackendVersion(id7, instance.binary);
+        return void 0;
+      }
+      if (cached2.version === void 0) void this.primeBackendVersion(id7, instance.binary);
+      return cached2.version === void 0 ? void 0 : [id7, cached2.version];
+    });
     return Object.fromEntries(entries.filter((entry2) => entry2 !== void 0));
   }
-  cachedBackendVersion(id7, binary) {
+  primeBackendVersion(id7, binary) {
     const cached2 = this.backendVersionCache.get(id7);
-    if (cached2?.binary === binary) return cached2.version;
-    const version3 = probeBackendVersion(binary).catch(() => void 0);
-    const entry2 = { binary, version: version3 };
-    this.backendVersionCache.set(id7, entry2);
-    void version3.then((result) => {
-      if (result === void 0 && this.backendVersionCache.get(id7) === entry2) this.backendVersionCache.delete(id7);
+    if (cached2?.binary === binary && cached2.promise) return cached2.promise;
+    const entry2 = { binary, at: Date.now() };
+    const promise2 = probeBackendVersion(binary).catch(() => void 0).then((result) => {
+      if (this.backendVersionCache.get(id7) !== entry2) return result;
+      if (result === void 0) {
+        this.backendVersionCache.delete(id7);
+        return void 0;
+      }
+      entry2.version = result;
+      return result;
     });
-    return version3;
+    entry2.promise = promise2;
+    this.backendVersionCache.set(id7, entry2);
+    return promise2;
   }
   defaultBackend() {
     const ready = this.availableBackends();
@@ -134241,6 +134255,7 @@ var AcpRemoteGateway = class {
     }
     for (const id7 of changed) {
       this.pendingCatalogRefresh.delete(id7);
+      this.backendVersionCache.delete(id7);
       this.clearPagedHistoryCachePrefix(`${id7}:`);
       this.detachedApprovalBudget.releasePrefix(`acp:${id7}:`);
     }
@@ -134295,6 +134310,7 @@ var AcpRemoteGateway = class {
     this.emptyOpencodeSessions.clear();
     this.promptFallbackTitles.clear();
     this.pendingCatalogRefresh.clear();
+    this.backendVersionCache.clear();
     this.pagedHistoryCache.clear();
     this.pagedHistoryCacheBytes = 0;
     const terminals = this.workspaceState.dispose().then(() => void 0, () => new RpcError("TERMINAL_CLEANUP_FAILED", "Some ACP terminal processes could not be stopped."));
@@ -134481,6 +134497,8 @@ var AcpRemoteGateway = class {
       startedAt: Date.now(),
       binary
     });
+    this.backendVersionCache.delete(id7);
+    void this.primeBackendVersion(id7, binary);
     startupLogger.release();
   }
   async handleInbound(backend, message) {
@@ -148176,17 +148194,15 @@ function readAcpModelCapabilities(value) {
     const groupLabel = group ? bounded(group, 128) : void 0;
     const groupNameLabel = groupName ? bounded(groupName, 128) : void 0;
     for (const rawModel of array2(rawGroup.models).map(record6)) {
-      const rawId = string4(rawModel.id);
-      const id7 = rawId ? bounded(rawId, 256) : "";
-      if (!id7 || seen.has(id7)) continue;
+      const id7 = string4(rawModel.id);
+      if (!id7 || id7.length > 256 || seen.has(id7)) continue;
       seen.add(id7);
       const rawName = string4(rawModel.name);
       const efforts = [];
       const effortSeen = /* @__PURE__ */ new Set();
       for (const rawEffort2 of array2(record6(rawModel.reasoning).efforts).map(record6)) {
-        const rawEffortId = string4(rawEffort2.id);
-        const effortId = rawEffortId ? bounded(rawEffortId, 128) : "";
-        if (!effortId || effortSeen.has(effortId)) continue;
+        const effortId = string4(rawEffort2.id);
+        if (!effortId || effortId.length > 128 || effortSeen.has(effortId)) continue;
         effortSeen.add(effortId);
         const rawEffortName = string4(rawEffort2.name);
         efforts.push({ id: effortId, label: rawEffortName ? bounded(rawEffortName, 128) || effortId : effortId });
@@ -148202,11 +148218,11 @@ function readAcpModelCapabilities(value) {
   }
   if (options.length === 0) return {};
   const rawCurrent = string4(current.model);
-  const currentId = rawCurrent ? bounded(rawCurrent, 256) : void 0;
+  const currentId = rawCurrent && rawCurrent.length <= 256 ? rawCurrent : void 0;
   const currentOption = options.find((option) => option.id === currentId);
   const levels2 = currentOption?.efforts ?? [];
   const rawEffort = string4(current.reasoningEffort);
-  const currentEffort = rawEffort && levels2.some((level) => level.id === rawEffort) ? bounded(rawEffort, 128) : null;
+  const currentEffort = rawEffort && levels2.some((level) => level.id === rawEffort) ? rawEffort : null;
   return {
     models: {
       ...currentId ? { current: currentId } : {},
@@ -148398,6 +148414,9 @@ var Session2 = class {
   models;
   effort;
   modelsChecked = false;
+  modelEpoch = 0;
+  modelRefreshSequence = 0;
+  activeModelRefresh = 0;
   modeChange = "idle";
   native;
   room;
@@ -148441,9 +148460,18 @@ var Session2 = class {
     this.modelsChecked = true;
     this.models = next.models;
     this.effort = next.effort;
+    this.modelEpoch++;
+  }
+  beginModelRefresh() {
+    this.activeModelRefresh = ++this.modelRefreshSequence;
+    return { epoch: this.modelEpoch, token: this.activeModelRefresh };
+  }
+  canApplyModelRefresh(refresh) {
+    return this.activeModelRefresh === refresh.token && this.modelEpoch === refresh.epoch;
   }
   noteModelSelection(model, reasoningEffort) {
     if (!model || !this.models?.options.length) return false;
+    if (reasoningEffort === void 0 && this.models.current === model) return false;
     const option = this.models.options.find((item) => item.id === model);
     if (!option) return false;
     const levels2 = option.efforts;
@@ -148453,7 +148481,9 @@ var Session2 = class {
       current: levels2.length > 0 && reasoningEffort && levels2.some((level) => level.id === reasoningEffort) ? reasoningEffort : null,
       levels: levels2.map((level) => ({ ...level }))
     };
-    return previous !== JSON.stringify([this.models.current, this.effort]);
+    if (previous === JSON.stringify([this.models.current, this.effort])) return false;
+    this.modelEpoch++;
+    return true;
   }
   get settingsModes() {
     if (this.modeChange === "pending") return [];
@@ -148505,30 +148535,32 @@ var Session2 = class {
     if (method === "session/request_permission") {
       const tool = record6(params.toolCall);
       const handle = params.requestHandle;
-      if (typeof handle !== "string" || !handle || this.approvals.has(handle) || this.consumed.has(handle) || params.sessionId !== void 0 && params.sessionId !== this.sessionId) return;
+      if (typeof handle !== "string" || !handle || this.approvals.has(handle) || this.consumed.has(handle) || params.sessionId !== void 0 && params.sessionId !== this.sessionId) return false;
       if (this.busy && isOrdinaryToolPermission(params)) this.eligible.add(handle);
       this.permission(handle, tool.title, tool.toolCallId, tool.kind, params.options);
-      return;
+      return false;
     }
-    if (method !== "session/update") return;
+    if (method !== "session/update") return false;
     const update = record6(params.update ?? params);
     const kind = update.sessionUpdate ?? update.type;
     if (kind === "current_mode_update") {
       this.nativeMode = this.options.find((option) => option.id === update.currentModeId)?.id;
       this.state();
-      return;
+      return false;
     }
     if (kind === "model_selection" || kind === "current_model_update") {
       const selected = record6(update.selected);
       const model = kind === "model_selection" ? string4(selected.model) : string4(update.currentModelId);
       const reasoningEffort = kind === "model_selection" ? string4(selected.reasoningEffort) : void 0;
+      const option = this.models?.options.find((item) => item.id === model);
+      const refresh = !this.models || !option || this.models.current !== model || reasoningEffort !== void 0 && !option.efforts.some((level) => level.id === reasoningEffort);
       if (this.noteModelSelection(model, reasoningEffort)) this.state();
-      return;
+      return refresh;
     }
-    if (!this.busy) return;
+    if (!this.busy) return false;
     if (kind === "agent_message_chunk" || kind === "agent_message") {
       const delta = extractText(update);
-      if (!delta) return;
+      if (!delta) return false;
       this.answer = (this.answer + delta).slice(-128 * 1024);
       this.delta(String(this.turn), delta);
     } else if (kind === "prompt_completed" || kind === "prompt_failed") {
@@ -148536,6 +148568,7 @@ var Session2 = class {
       const outcome = piPromptOutcome(kind, update);
       this.finish(outcome.kind === "completed" ? "completed" : outcome.kind === "aborted" ? "cancelled" : "failed");
     }
+    return false;
   }
   permission(handle, title, callId2, toolName, upstream) {
     if (typeof handle !== "string" || !handle || this.approvals.has(handle)) return;
@@ -149077,18 +149110,27 @@ async function handleSessionMode(ctx, req, session3) {
 }
 async function refreshSessionModels(ctx, session3) {
   const backend = session3.agent.acp;
-  if (!backend || !ctx.acp) return;
+  if (!backend || !ctx.acp) return false;
+  const live = () => !ctx.isClosed() && ctx.sessions.get(session3.key) === session3;
+  if (!live()) return false;
+  const refresh = session3.beginModelRefresh();
+  let models;
   try {
-    const models = await ctx.acp.callHive({
+    models = await ctx.acp.callHive({
       method: "dsh/sessionModels",
       params: { backend, sessionId: session3.sessionId }
     });
-    if (ctx.isClosed() || ctx.sessions.get(session3.key) !== session3) return;
-    session3.setModels(models);
   } catch {
+    if (!live() || !session3.canApplyModelRefresh(refresh)) return false;
     session3.modelsChecked = true;
+    return false;
   }
-  if (session3.models?.options.length) ctx.modelMenus.set(backend, session3.modelMenu());
+  if (!live() || !session3.canApplyModelRefresh(refresh)) return false;
+  const before = JSON.stringify([session3.models, session3.effort]);
+  session3.setModels(models);
+  if (before !== JSON.stringify([session3.models, session3.effort])) session3.state();
+  ctx.modelMenus.set(backend, session3);
+  return true;
 }
 async function handleSessionCapabilities(ctx, req, session3) {
   if (session3.agent.acp && (req.refreshModels || !session3.modelsChecked)) {
@@ -149104,14 +149146,24 @@ function handleModelMenu(ctx, req) {
   } catch {
     return {};
   }
-  return agent.acp ? ctx.modelMenus.get(agent.acp) ?? {} : {};
+  const backend = agent.acp;
+  if (!backend) return {};
+  const recent = ctx.modelMenus.get(backend);
+  if (recent && ctx.sessions.get(recent.key) === recent) return recent.modelMenu();
+  ctx.modelMenus.delete(backend);
+  let fallback;
+  for (const session3 of ctx.sessions.values()) {
+    if (session3.agent.acp === backend) fallback = session3;
+  }
+  if (!fallback) return {};
+  ctx.modelMenus.set(backend, fallback);
+  return fallback.modelMenu();
 }
 async function changeHiveModel(ctx, session3, model, reasoningEffort) {
   const backend = session3.agent.acp;
   if (!backend || !ctx.acp) throw new ModelChangeRefused();
   if (session3.busy || session3.pendingSubmit) throw new ModelChangeRefused("busy");
   const live = () => !ctx.isClosed() && ctx.sessions.get(session3.key) === session3;
-  const before = JSON.stringify([session3.models, session3.effort]);
   let reply;
   try {
     reply = await ctx.acp.callHive({
@@ -149127,16 +149179,18 @@ async function changeHiveModel(ctx, session3, model, reasoningEffort) {
     throw new ModelChangeRefused();
   }
   if (!live()) throw new ModelChangeRefused();
-  await refreshSessionModels(ctx, session3);
-  if (!live()) throw new ModelChangeRefused();
   const selected = record6(record6(reply).selected);
   const nextModel = string4(selected.model) ?? model;
   const nextEffort = string4(selected.reasoningEffort) ?? reasoningEffort;
-  if (session3.models?.current !== nextModel || nextEffort !== void 0 && session3.effort?.current !== nextEffort) {
-    session3.noteModelSelection(nextModel, nextEffort);
+  const aligned = () => session3.models?.current === nextModel && (nextEffort === void 0 || session3.effort?.current === nextEffort);
+  await refreshSessionModels(ctx, session3);
+  if (!live()) throw new ModelChangeRefused();
+  if (!aligned()) {
+    await refreshSessionModels(ctx, session3);
+    if (!live()) throw new ModelChangeRefused();
   }
-  if (before !== JSON.stringify([session3.models, session3.effort])) session3.state();
-  if (session3.models?.options.length) ctx.modelMenus.set(backend, session3.modelMenu());
+  if (!aligned() && session3.noteModelSelection(nextModel, nextEffort)) session3.state();
+  ctx.modelMenus.set(backend, session3);
   return session3.models?.options.length ? {
     kind: "switched",
     models: session3.models,
@@ -149483,7 +149537,8 @@ var HiveHost = class {
       const pending = session3.approvals.size;
       const busy = session3.busy;
       const mode2 = session3.mode;
-      session3.acpFrame(data2.frame.method, record6(data2.frame.params));
+      const refreshModels = session3.acpFrame(data2.frame.method, record6(data2.frame.params));
+      if (refreshModels) void refreshSessionModels(this.dispatchContext(), session3);
       if (session3.syntheticBypass && !session3.canBypass) {
         this.changeBypass(session3, false);
         return true;
@@ -149671,6 +149726,8 @@ var HiveHost = class {
     session3.syntheticBypass = false;
     session3.bypassGeneration++;
     if (this.sessions.get(session3.key) === session3) this.sessions.delete(session3.key);
+    const backend = session3.agent.acp;
+    if (backend && this.modelMenus.get(backend) === session3) this.modelMenus.delete(backend);
     this.streams.delete(session3.streamId);
     if (session3.agent.acp && this.streams.get("session:" + session3.sessionId) === session3) {
       this.streams.delete("session:" + session3.sessionId);
@@ -149914,9 +149971,7 @@ var HiveHost = class {
   }
   async open(agent, target3, mode2, forRoom = false, claim2) {
     const session3 = await openHiveSession(this.openContext(), agent, target3, mode2, forRoom, claim2);
-    if (session3.agent.acp && session3.models?.options.length) {
-      this.modelMenus.set(session3.agent.acp, session3.modelMenu());
-    }
+    if (session3.agent.acp) this.modelMenus.set(session3.agent.acp, session3);
     return session3;
   }
   async call(payload, logger2) {

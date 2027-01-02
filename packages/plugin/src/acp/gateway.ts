@@ -83,6 +83,14 @@ const DETACHED_ACP_APPROVAL_METHODS: ReadonlySet<string> = new Set([
 const BACKEND_STABLE_MS = 30_000
 
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
+const BACKEND_VERSION_TTL_MS = 5 * 60_000
+
+type BackendVersionEntry = {
+  binary: string
+  at: number
+  version?: string
+  promise?: Promise<string | undefined>
+}
 const STRICT_CATALOG_BACKENDS: ReadonlySet<string> = new Set(['pi', 'claude', 'opencode', 'hermes', 'kimi', 'copilot'])
 const ACP_DIRECTORY_ENTRY_LIMIT = 500
 const MAX_BUFFERED_ACP_FRAMES = 200
@@ -167,7 +175,7 @@ export class AcpRemoteGateway {
     startedAt: number
     binary: string
   }>()
-  private readonly backendVersionCache = new Map<string, { binary: string; version: Promise<string | undefined> }>()
+  private readonly backendVersionCache = new Map<string, BackendVersionEntry>()
   private readonly sessionCwds = new Map<string, { backend: string; cwd: string }>()
   private readonly workspaceState = new WorkspaceBridgeState(key => TerminalPolicy.releaseOwner(this.terminalOwners, key))
   private readonly terminalOwners = new Map<string, string>()
@@ -415,26 +423,40 @@ export class AcpRemoteGateway {
   }
 
   async backendVersions(): Promise<Record<string, string>> {
-    const entries = await Promise.all(this.availableBackends().map(async id => {
+    // list must stay responsive: report versions that are already known and
+    // let slow probes finish in the background for a later list to observe.
+    const entries = this.availableBackends().map(id => {
       const instance = this.backendInstances.get(id)
       if (!instance) return undefined
-      const version = await this.cachedBackendVersion(id, instance.binary)
-      return version === undefined ? undefined : [id, version] as const
-    }))
+      const cached = this.backendVersionCache.get(id)
+      const expired = cached?.binary === instance.binary && Date.now() - cached.at > BACKEND_VERSION_TTL_MS
+      if (cached?.binary !== instance.binary || expired) {
+        if (expired) this.backendVersionCache.delete(id)
+        void this.primeBackendVersion(id, instance.binary)
+        return undefined
+      }
+      if (cached.version === undefined) void this.primeBackendVersion(id, instance.binary)
+      return cached.version === undefined ? undefined : [id, cached.version] as const
+    })
     return Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry !== undefined))
   }
 
-  private cachedBackendVersion(id: string, binary: string): Promise<string | undefined> {
+  private primeBackendVersion(id: string, binary: string): Promise<string | undefined> {
     const cached = this.backendVersionCache.get(id)
-    if (cached?.binary === binary) return cached.version
-    const version = probeBackendVersion(binary).catch(() => undefined)
-    const entry = { binary, version }
-    this.backendVersionCache.set(id, entry)
-    // A timed-out probe is not a stable answer; let a later list retry it.
-    void version.then(result => {
-      if (result === undefined && this.backendVersionCache.get(id) === entry) this.backendVersionCache.delete(id)
+    if (cached?.binary === binary && cached.promise) return cached.promise
+    const entry: BackendVersionEntry = { binary, at: Date.now() }
+    const promise = probeBackendVersion(binary).catch(() => undefined).then(result => {
+      if (this.backendVersionCache.get(id) !== entry) return result
+      if (result === undefined) {
+        this.backendVersionCache.delete(id)
+        return undefined
+      }
+      entry.version = result
+      return result
     })
-    return version
+    entry.promise = promise
+    this.backendVersionCache.set(id, entry)
+    return promise
   }
 
   defaultBackend(): string {
@@ -2144,6 +2166,7 @@ export class AcpRemoteGateway {
     }
     for (const id of changed) {
       this.pendingCatalogRefresh.delete(id)
+      this.backendVersionCache.delete(id)
       this.clearPagedHistoryCachePrefix(`${id}:`)
       this.detachedApprovalBudget.releasePrefix(`acp:${id}:`)
     }
@@ -2207,6 +2230,7 @@ export class AcpRemoteGateway {
     this.emptyOpencodeSessions.clear()
     this.promptFallbackTitles.clear()
     this.pendingCatalogRefresh.clear()
+    this.backendVersionCache.clear()
     this.pagedHistoryCache.clear()
     this.pagedHistoryCacheBytes = 0
     const terminals = this.workspaceState.dispose().then(() => undefined, () => new RpcError('TERMINAL_CLEANUP_FAILED', 'Some ACP terminal processes could not be stopped.'))
@@ -2406,6 +2430,8 @@ export class AcpRemoteGateway {
       startedAt: Date.now(),
       binary,
     })
+    this.backendVersionCache.delete(id)
+    void this.primeBackendVersion(id, binary)
     startupLogger.release()
 
   }
