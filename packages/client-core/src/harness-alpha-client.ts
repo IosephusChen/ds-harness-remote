@@ -26,6 +26,8 @@ import {
 } from '@ds-harness-remote/protocol'
 
 export interface HarnessAlphaHostInfo {
+  /** Opt in to bounded multi-page catalog reads on capable Hosts. */
+  paginateSessionList?: boolean
   clientVersion?: string
   harnessVersion?: string
   sessionFormat?: 3
@@ -443,6 +445,7 @@ export class HarnessAlphaClient {
       this.closeHandle(control, notifyRemote),
     ])
     this.sessionsCache.clear()
+    this.incompleteLists.clear()
     this.latestAppliedSessionListSeqByFilter.clear()
     this.hasLoadedSessionList = false
     this.eventClientId = undefined
@@ -504,6 +507,39 @@ export class HarnessAlphaClient {
     return { items, truncated: result.truncated, ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }) }
   }
 
+  /** Workspace reads never replace the global session cache. */
+  async readSessionPages(workspaceId?: string, filter: SessionListArchivedFilter = 'active'): Promise<ScopedSessionList<HarnessRemoteSession>> {
+    const epoch = this.sessionListEpoch
+    const scope = workspaceId === undefined ? {} : { workspaceId }
+    // Bound memory and round trips even if a peer keeps issuing new cursors.
+    for (let attempt = 0; ; attempt++) {
+      const rows = new Map<string, HarnessRemoteSession>()
+      const seen = new Set<string>()
+      let cursor: string | undefined
+      try {
+        for (let page = 0; page < 16; page++) {
+          const result = await this.scopedSessionList({ ...scope, cursor }, filter)
+          if (epoch !== this.sessionListEpoch) throw new RemoteGatewayError('HARNESS_UNAVAILABLE', 'Session catalog changed.')
+          for (const row of result.items) rows.set(row.sessionId, row)
+          cursor = result.nextCursor
+          if (!cursor) return { items: [...rows.values()], truncated: result.truncated }
+          if (seen.has(cursor)) throw new RemoteGatewayError('INVALID_MESSAGE', 'Repeated session cursor.')
+          seen.add(cursor)
+        }
+        return { items: [...rows.values()], truncated: true }
+      } catch (error) {
+        // A stale continuation invalidates every preceding page. Restart only once.
+        if (attempt || !cursor || epoch !== this.sessionListEpoch || !isRecord(error) || error.code !== 'INVALID_MESSAGE') throw error
+      }
+    }
+  }
+
+  private readonly incompleteLists = new Set<SessionListArchivedFilter>()
+
+  sessionListIncomplete(filter: SessionListArchivedFilter = 'active'): boolean {
+    return this.incompleteLists.has(filter)
+  }
+
   async sessionList(options?: { archivedFilter?: SessionListArchivedFilter }): Promise<HarnessRemoteSession[]> {
     const wireArchivedFilter = this.supportsSessionListArchiveFilter()
       ? (options?.archivedFilter ?? 'active')
@@ -531,18 +567,28 @@ export class HarnessAlphaClient {
       promise: Promise.resolve([]),
     }
     entry.promise = (async () => {
-      const result = await this.callValue<{ items: HarnessRemoteSession[] }>(
-        'session/list',
-        { _request: {} },
-        undefined,
-        wireArchivedFilter === undefined ? undefined : { archivedFilter: wireArchivedFilter },
-      )
-      const items = Array.isArray(result.items)
-        ? result.items.map(item => normalizeSession(item)).filter((item): item is HarnessRemoteSession => item !== undefined)
-        : []
+      let items: HarnessRemoteSession[]
+      let truncated = false
+      if (this.host.paginateSessionList && this.supportsSessionListScope()) {
+        const catalog = await this.readSessionPages(undefined, filterKey)
+        items = catalog.items
+        truncated = catalog.truncated
+      } else {
+        const result = await this.callValue<{ items: HarnessRemoteSession[] }>(
+          'session/list',
+          { _request: {} },
+          undefined,
+          wireArchivedFilter === undefined ? undefined : { archivedFilter: wireArchivedFilter },
+        )
+        items = Array.isArray(result.items)
+          ? result.items.map(item => normalizeSession(item)).filter((item): item is HarnessRemoteSession => item !== undefined)
+          : []
+      }
       const latestAppliedSeq = this.latestAppliedSessionListSeqByFilter.get(filterKey) ?? 0
       if (this.sessionListEpoch === epoch && seq >= latestAppliedSeq) {
         this.latestAppliedSessionListSeqByFilter.set(filterKey, seq)
+        if (truncated) this.incompleteLists.add(filterKey)
+        else this.incompleteLists.delete(filterKey)
         this.settledSessionLists.set(filterKey, { settledAt: performance.now(), items })
         this.hasLoadedSessionList = true
         for (const item of items) this.sessionsCache.set(item.sessionId, item)

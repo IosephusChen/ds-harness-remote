@@ -212,6 +212,27 @@ describe('session catalog event sync', () => {
     expect(syncSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('supplements only registered missing summaries and discards a previous Host response', async () => {
+    const { get, runtime } = setupStore({
+      sessions: [session('live', { running: true }), session('other', { backend: 'codex' })],
+      workspaces: [workspace('project', ['live', 'old', 'late'])],
+    })
+    const readSessionPages = vi.fn().mockResolvedValueOnce({
+      items: [session('live'), session('old'), session('outsider')], truncated: false,
+    }).mockResolvedValueOnce({ items: [session('late')], truncated: false })
+    vi.spyOn(runtime.connection, 'requireProxy').mockReturnValue({
+      supportsSessionListScope: () => true, readSessionPages,
+    } as never)
+    await get().loadWorkspaceSessions('project', 'active')
+    expect(readSessionPages).toHaveBeenCalledWith('project', 'active')
+    expect(get().sessions.map(row => row.sessionId)).toEqual(['live', 'other', 'old'])
+    expect(get().sessions[0]?.running).toBe(true)
+    const late = get().loadWorkspaceSessions('project', 'archived')
+    runtime.connectionGeneration++
+    await late
+    expect(get().sessions.map(row => row.sessionId)).toEqual(['live', 'other', 'old'])
+  })
+
   it('syncHarnessCatalog updates harness workspaces and sessions without clobbering other backends', async () => {
     const codexWs = workspace('codex-1', ['codex-s1'], 'codex')
     const codexSess = session('codex-s1', { backend: 'codex' })

@@ -53,6 +53,8 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
   const hasTrustedHost = useStoreGateSelector(useAppStore, state => state.devices.some(d => d.trusted), gate)
   const lifecycles = useStoreGateSelector(useAppStore, state => state.sessionLifecycles, gate)
   const selected = useStoreGateSelector(useAppStore, state => state.selectedSession, gate)
+  const activePartial = useStoreGateSelector(useAppStore, state => state.activeCatalogPartial, gate)
+  const archivedPartial = useStoreGateSelector(useAppStore, state => state.archivedCatalogPartial, gate)
   const archivedIds = useStoreGateSelector(useAppStore, state => state.archivedSessionIds, gate)
   const pinnedSessionIds = useStoreGateSelector(useAppStore, state => state.pinnedSessionIds, gate)
   const workspaces = useStoreGateSelector(useAppStore, state => state.workspaces, gate)
@@ -145,6 +147,8 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
     hasTrustedHost,
     lifecycles,
     selected,
+    activePartial,
+    archivedPartial,
     archivedIds,
     archivedSet,
     pinnedSet,

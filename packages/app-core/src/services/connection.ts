@@ -474,6 +474,7 @@ export class AndroidRemoteConnection {
         const alpha = new HarnessAlphaClient(
           core,
           {
+            paginateSessionList: true,
             clientVersion: host.clientVersion,
             harnessVersion: host.harnessVersion,
             capabilities: features.capabilities,
