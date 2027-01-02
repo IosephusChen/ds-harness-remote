@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rename, rm, symlink, writeFile, mkdir } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,12 @@ import { createRpcRequest } from '@ds-harness-remote/protocol'
 import { WorkspaceUploadHost, WORKSPACE_UPLOAD_AUTHORITY_TTL_MS, WORKSPACE_UPLOAD_BYTES, WORKSPACE_UPLOAD_CHUNK } from '../src/workspace-upload.js'
 import { WorkspaceUploadBudget, UPLOAD_DISK_FREE_BYTES } from '../src/workspace-upload-budget.js'
 import { RpcRouter } from '../src/rpc-router.js'
+import { runScenarios } from '../../../scripts/test-scenarios.mjs'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open), stat: vi.fn(fs.stat), lstat: vi.fn(fs.lstat) }
+})
 
 const hosts: WorkspaceUploadHost[] = []
 const directories: string[] = []
@@ -398,6 +404,48 @@ describe('workspace-root upload authority and lifecycle', () => {
     current = changed.root
     await expect(changed.host.call('workspace.upload.commit', scope(q))).rejects.toThrow()
     expect((await readdir(changed.root)).length).toBe(0)
+  })
+
+  it('distinguishes root and temporary file IDs that round to the same Number at commit and cleanup', async () => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const first = 2n ** 53n
+    const second = first + 1n
+    expect(Number(first)).toBe(Number(second))
+    // Keep real files and handles. Model the inode returned by each stat API
+    // so the test does not depend on which identifiers the filesystem assigns.
+    function withId<T extends { ino: number | bigint } | undefined>(info: T, id: bigint): T {
+      if (info) info.ino = typeof info.ino === 'bigint' ? id : Number(id)
+      return info
+    }
+    await runScenarios(['root', 'file'].map(name => ({ name, run: async () => {
+      const { root, host } = await setup()
+      const p = request('empty', 0)
+      let changed = false
+      try {
+        vi.mocked(stat).mockImplementation(async (...args) => {
+          const info = await fs.stat(...args)
+          return name === 'root' ? withId(info, changed ? second : first) : info
+        })
+        vi.mocked(open).mockImplementationOnce(async (...args) => {
+          const file = await fs.open(...args)
+          const inspect = file.stat.bind(file)
+          if (name === 'file') vi.spyOn(file, 'stat').mockImplementation(async options => withId(await inspect(options), first))
+          return file
+        })
+        await host.call('workspace.upload.open', p)
+        const [temp] = await readdir(root)
+        changed = true
+        vi.mocked(lstat).mockImplementation(async (...args) => {
+          const info = await fs.lstat(...args)
+          return info && (name === 'root' ? info.isDirectory() : info.isFile()) ? withId(info, second) : info
+        })
+        await expect(host.call('workspace.upload.commit', scope(p))).rejects.toMatchObject({ code: 'UPLOAD_WORKSPACE_CHANGED' })
+        expect(await readdir(root)).toEqual([temp])
+      } finally {
+        vi.mocked(stat).mockImplementation(fs.stat)
+        vi.mocked(lstat).mockImplementation(fs.lstat)
+      }
+    } })))
   })
 
   it('rejects retargeted root symlinks and substituted temporary entries without deleting substitutions', async () => {

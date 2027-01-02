@@ -138536,9 +138536,9 @@ var WorkspaceUploadHost = class {
     if (target3.hostId !== void 0) return this.beginExec(p, { ...target3, hostId: target3.hostId });
     const sourceRoot = target3.root;
     const root2 = await realpath12(sourceRoot);
-    const directory = await stat14(root2);
+    const directory = await stat14(root2, { bigint: true });
     if (!directory.isDirectory()) throw failure4("UPLOAD_WORKSPACE_UNAVAILABLE");
-    const reservation = await this.budget.reserve(root2, directory.dev, p.sessionId, p.totalBytes);
+    const reservation = await this.budget.reserve(root2, Number(directory.dev), p.sessionId, p.totalBytes);
     const temp = join22(root2, `.dsh-upload-${randomUUID23()}.part`);
     let handle;
     try {
@@ -138609,8 +138609,6 @@ var WorkspaceUploadHost = class {
       root: root2,
       sourceRoot: target3.root,
       hostId: target3.hostId,
-      dev: begin.dev,
-      ino: begin.ino,
       temp: begin.temp,
       exec: {
         hostId: target3.hostId,
@@ -138714,9 +138712,11 @@ var WorkspaceUploadHost = class {
     const handle = upload.handle;
     if (handle === void 0) throw failure4("UPLOAD_FAILED");
     await handle.sync();
-    const original = await handle.stat();
-    const temp = await lstat8(upload.temp);
-    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== upload.totalBytes) throw failure4("UPLOAD_WORKSPACE_CHANGED");
+    const original = await handle.stat({ bigint: true });
+    const temp = await lstat8(upload.temp, { bigint: true });
+    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== BigInt(upload.totalBytes)) {
+      throw failure4("UPLOAD_WORKSPACE_CHANGED");
+    }
     const extension3 = extname(upload.name);
     const stem = upload.name.slice(0, upload.name.length - extension3.length);
     for (let suffix = 0; suffix < 1e4; suffix++) {
@@ -138794,7 +138794,7 @@ var WorkspaceUploadHost = class {
       return;
     }
     if (await realpath12(upload.root) !== upload.root) throw failure4("UPLOAD_WORKSPACE_CHANGED");
-    const directory = await stat14(upload.root);
+    const directory = await stat14(upload.root, { bigint: true });
     if (!directory.isDirectory() || directory.dev !== upload.dev || directory.ino !== upload.ino) throw failure4("UPLOAD_WORKSPACE_CHANGED");
   }
   async validateExecRoot(upload) {
@@ -138824,11 +138824,11 @@ var WorkspaceUploadHost = class {
       return;
     }
     if (upload.handle === void 0) return;
-    const original = await upload.handle.stat().catch(() => void 0);
+    const original = await upload.handle.stat({ bigint: true }).catch(() => void 0);
     await upload.handle.close().catch(() => void 0);
     try {
-      const root2 = await lstat8(upload.root);
-      const temp = await lstat8(upload.temp);
+      const root2 = await lstat8(upload.root, { bigint: true });
+      const temp = await lstat8(upload.temp, { bigint: true });
       if (original && root2.isDirectory() && root2.dev === upload.dev && root2.ino === upload.ino && temp.isFile() && temp.dev === original.dev && temp.ino === original.ino) await unlink2(upload.temp);
     } catch {
     }
