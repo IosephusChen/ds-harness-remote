@@ -1767,6 +1767,50 @@ describe('DSH Go Hive', () => {
     hive.close()
   })
 
+  it('keeps adapter-confirmed effort when every model switch refresh is stale', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let current = 'm1'
+    let effort: string | undefined
+    let staleLeft = 0
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method } = input as { method: string }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') {
+        if (staleLeft > 0) {
+          staleLeft--
+          return acpModelCatalog('m1')
+        }
+        return acpModelCatalog(current, effort)
+      }
+      if (method === 'dsh/selectModel') {
+        current = 'm2'
+        effort = 'low'
+        staleLeft = 2
+        return { selected: { provider: 'opencode', model: 'm2', reasoningEffort: 'low' } }
+      }
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    expect(opened).toMatchObject({ ok: true, result: { capabilities: { models: { current: 'm1' } } } })
+    const { key } = opened.result as { key: string }
+    expect(await send({ op: 'model', key, model: 'm2' })).toMatchObject({
+      ok: true,
+      result: {
+        kind: 'switched',
+        models: { current: 'm2' },
+        effort: { current: 'low', levels: [] },
+      },
+    })
+    expect(await send({ op: 'capabilities', key })).toMatchObject({
+      ok: true,
+      result: { models: { current: 'm2' }, effort: { current: 'low', levels: [] } },
+    })
+    expect(acp.callHive.mock.calls.filter(([req]) => (req as { method: string }).method === 'dsh/sessionModels')).toHaveLength(3)
+    hive.close()
+  })
+
   it('clears the model menu when the recent catalog is empty or its session closes', async () => {
     const { hive, acp } = fixture(true, ['opencode'])
     let catalog: unknown = acpModelCatalog('m2', 'low')

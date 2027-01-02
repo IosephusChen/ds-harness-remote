@@ -148753,7 +148753,10 @@ var Session2 = class {
     const previous = JSON.stringify([this.models.current, this.effort]);
     this.models = { ...this.models, current: model };
     this.effort = {
-      current: levels2.length > 0 && reasoningEffort && levels2.some((level) => level.id === reasoningEffort) ? reasoningEffort : null,
+      // The adapter confirmed reasoningEffort. A catalog read that raced the
+      // switch may still describe the previous model and omit the new model's
+      // levels, so never discard the confirmed value when levels are missing.
+      current: reasoningEffort ?? null,
       levels: levels2.map((level) => ({ ...level }))
     };
     if (previous === JSON.stringify([this.models.current, this.effort])) return false;
