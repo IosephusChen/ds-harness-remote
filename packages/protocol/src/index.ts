@@ -677,6 +677,7 @@ export const controlCapabilities = [
  * the capability matching its Session generation (harness.remote.v1 XOR
  * harness.remote.v3); advertising both is a protocol violation.
  */
+export const ACP_DOWNLOAD_CAPABILITY = 'workspace.download.acp.v1' as const
 export const CODEX_DOWNLOAD_CAPABILITY = 'workspace.download.codex.v1' as const
 export const WORKSPACE_DOWNLOAD_CAPABILITY = 'workspace.download.binary.v1' as const
 export const WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = 'workspace.download.office.v1' as const
@@ -698,6 +699,7 @@ export const workspaceDownloadFileSchema = z.object({
 }).strict()
 
 export const workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
+  acp: z.literal(true).optional(),
   chunkBytes: z.union([z.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES), z.literal(WORKSPACE_DOWNLOAD_2M_BYTES), z.literal(WORKSPACE_DOWNLOAD_4M_BYTES)]).optional(),
   window: z.literal(WORKSPACE_DOWNLOAD_WINDOW).optional(),
   office: z.enum(['officeKit', 'officeToPdf']).optional(),
@@ -752,6 +754,7 @@ export const harnessCapabilityValues = [
   'harness.remote.stream.transfer.v1',
   WORKSPACE_DOWNLOAD_CAPABILITY,
   CODEX_DOWNLOAD_CAPABILITY,
+  ACP_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   WORKSPACE_DOWNLOAD_2M_CAPABILITY,

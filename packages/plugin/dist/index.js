@@ -66177,6 +66177,7 @@ var controlCapabilities = [
   ATTENTION_SIGNAL_CAPABILITY,
   PUSH_WAKE_CAPABILITY
 ];
+var ACP_DOWNLOAD_CAPABILITY = "workspace.download.acp.v1";
 var CODEX_DOWNLOAD_CAPABILITY = "workspace.download.codex.v1";
 var WORKSPACE_DOWNLOAD_CAPABILITY = "workspace.download.binary.v1";
 var WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = "workspace.download.office.v1";
@@ -66193,6 +66194,7 @@ var workspaceDownloadFileSchema = external_exports.object({
   path: external_exports.string().min(1).max(4096).refine((path) => !path.includes("\0"))
 }).strict();
 var workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
+  acp: external_exports.literal(true).optional(),
   chunkBytes: external_exports.union([external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES), external_exports.literal(WORKSPACE_DOWNLOAD_2M_BYTES), external_exports.literal(WORKSPACE_DOWNLOAD_4M_BYTES)]).optional(),
   window: external_exports.literal(WORKSPACE_DOWNLOAD_WINDOW).optional(),
   office: external_exports.enum(["officeKit", "officeToPdf"]).optional()
@@ -83962,6 +83964,7 @@ var WorkspaceDownloads = class {
   chunkBytes;
   direct2m;
   direct4m;
+  acpBinary;
   codexBinary;
   constructor(client, capabilities, openLan) {
     this.client = client;
@@ -83973,6 +83976,7 @@ var WorkspaceDownloads = class {
     this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY);
     this.maxUploadBytes = parseWorkspaceUploadRelayMaxBytes(capabilities);
     this.binary = capabilities.includes(WORKSPACE_DOWNLOAD_CAPABILITY);
+    this.acpBinary = this.binary && capabilities.includes(ACP_DOWNLOAD_CAPABILITY);
     this.codexBinary = this.binary && capabilities.includes(CODEX_DOWNLOAD_CAPABILITY);
     this.office = this.binary && capabilities.includes(WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);
     if (capabilities.includes(WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY))
@@ -83992,7 +83996,7 @@ var WorkspaceDownloads = class {
     return { ...metadata, bytes: pdf.byteLength, data: pdf, offset: 0, eof: true };
   }
   async stream(request2, write3, render) {
-    if (!this.binary || render && !this.office)
+    if (!this.binary || request2.acp && (!this.acpBinary || render) || render && !this.office)
       throw new RemoteGatewayError("FEATURE_NOT_SUPPORTED", "Download unavailable.");
     const { sessionId, path, signal, maxBytes: maxBytes2, expectedBytes } = request2;
     const check2 = (total) => {
@@ -84020,6 +84024,7 @@ var WorkspaceDownloads = class {
     const opened = await this.client.rpc("workspace.download.open", {
       sessionId,
       path,
+      ...request2.acp && { acp: true },
       ...window2 && { window: window2 },
       ...requestedBytes && { chunkBytes: requestedBytes },
       ...render && { office: render.office }
@@ -107438,9 +107443,11 @@ var WorkspaceDownloadPeer = class {
   active = /* @__PURE__ */ new Map();
   opening = 0;
   closed = false;
-  async open(input4) {
+  async open(input4, acpRead) {
     if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "The download connection is closed.");
-    const { sessionId, path, chunkBytes: chunkBytes2, window: window2, office } = workspaceDownloadOpenSchema.parse(input4);
+    const { sessionId, path, chunkBytes: chunkBytes2, window: window2, office, acp } = workspaceDownloadOpenSchema.parse(input4);
+    const read = acp ? acpRead : this.read;
+    if (!read || acp && office) throw new RpcError("FEATURE_NOT_SUPPORTED", "ACP file download unavailable.");
     this.prune();
     if (this.opening + this.active.size >= MAX_ACTIVE_TRANSFERS_PER_DIRECTION) {
       throw new RpcError("RATE_LIMITED", "Too many workspace downloads are active.");
@@ -107448,7 +107455,7 @@ var WorkspaceDownloadPeer = class {
     const args = { workspaceFileScopeId: sessionId, path };
     this.opening += 1;
     try {
-      const file2 = fileIdentity.parse(unwrap(await this.read("stat", args)));
+      const file2 = fileIdentity.parse(unwrap(await read("stat", args)));
       let pdf;
       let metadata;
       if (office) {
@@ -107470,6 +107477,7 @@ var WorkspaceDownloadPeer = class {
         const download = {
           args,
           file: file2,
+          read,
           pdf,
           index: 0,
           chunkBytes: chunkBytes2 ?? HARNESS_API_TRANSFER_CHUNK_BYTES,
@@ -107487,7 +107495,7 @@ var WorkspaceDownloadPeer = class {
     }
   }
   async readWindow(download, offset2, length) {
-    const chunk2 = fileChunk.parse(unwrap(await this.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
+    const chunk2 = fileChunk.parse(unwrap(await download.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
     if (!sameFile(download.file, chunk2) || chunk2.offset !== offset2 || chunk2.data.byteLength !== length || chunk2.eof !== (offset2 + length === download.file.bytes)) throw changedFile();
     return chunk2.data;
   }
@@ -107536,7 +107544,7 @@ var WorkspaceDownloadPeer = class {
           data2 = block;
         }
       }
-      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await this.read("stat", download.args))))) {
+      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await download.read("stat", download.args))))) {
         throw changedFile();
       }
       this.checkSize(total);
@@ -128541,11 +128549,11 @@ var AcpWorkspaceTools = class {
     if (!ids.length || ids.some((id7) => id7 !== scopedId)) throw new RpcError("PERMISSION_DENIED", "The tool scope does not match the ACP session.");
     return { args };
   }
-  async call(sessionId, backend, endpoint, args) {
+  async call(sessionId, backend, endpoint, args, binary = false) {
     const payload = this.payload(sessionId, backend, args);
     const reservation = endpoint.startsWith("terminal/") ? this.terminal.check(endpoint, payload) : void 0;
     try {
-      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(6e4));
+      const result = await this.bridge.call(endpoint, payload, AbortSignal.timeout(6e4), binary);
       if (!result) throw new RpcError("METHOD_NOT_ALLOWED", "The ACP workspace tool is unavailable.");
       const checked = reservation ? this.terminal.result(endpoint, payload, result, reservation) : result;
       if (!checked.ok) throw new RpcError(checked.error.code, checked.error.message, checked.error.details);
@@ -131892,6 +131900,12 @@ var AcpPeerBridge = class {
   });
   historyCommits = /* @__PURE__ */ new Map();
   closed = false;
+  async readDownload(endpoint, args) {
+    this.requireOpen();
+    const result = await this.domain.readDownload(this.context.connectionId, this, endpoint, args);
+    this.requireOpen();
+    return result;
+  }
   async call(input4) {
     return this.callDomain(input4, true);
   }
@@ -133977,6 +133991,19 @@ var AcpRemoteGateway = class {
         params: buildAcpApprovalFrameParams(approval.params, requestHandle, sessionId, approval.method)
       });
     }
+  }
+  async readDownload(connectionId, peer, endpoint, args) {
+    const id7 = args.workspaceFileScopeId;
+    const parsed = typeof id7 === "string" && parsePublicSessionId(id7, true);
+    if (!parsed || !this.enabledBackends().includes(parsed.backend) || this.pendingReconfiguration.has(parsed.backend)) {
+      throw new RpcError("ACP_WORKSPACE_UNAVAILABLE", "Invalid ACP file scope.");
+    }
+    const { backend, nativeId: nativeId2 } = parsed;
+    await this.resolveAuthorizedSessionCwd(connectionId, peer, backend, nativeId2);
+    if (this.peers.get(connectionId) !== peer) throw new RpcError("ACP_CONNECTION_CLOSED", "ACP connection closed.");
+    const workspaceFileScopeId = `${backend === "antigravity" ? "acp" : backend}:${nativeId2}`;
+    const value = await this.tools(connectionId).call(nativeId2, backend, `workspaceFiles/${endpoint}`, { ...args, workspaceFileScopeId }, true);
+    return { ok: true, value };
   }
   tools(connectionId) {
     const tools = this.workspaceTools.get(connectionId);
@@ -139874,7 +139901,8 @@ function buildHarnessRoutes(deps) {
       if (!deps.largeMessagesNegotiated && workspaceDownloadOpenSchema.parse(params).chunkBytes === WORKSPACE_DOWNLOAD_4M_BYTES) {
         throw new RpcError("FEATURE_NOT_SUPPORTED", "Negotiate large secure messages before requesting 4 MiB chunks.");
       }
-      return bridge.workspaceDownloads.open(params);
+      const acp = deps.acp;
+      return bridge.workspaceDownloads.open(params, acp && ((endpoint, args) => acp.readDownload(endpoint, args)));
     }],
     ["workspace.download.lan.open", (params) => {
       const bridge = requireRemoteGateway(deps);
@@ -140183,6 +140211,7 @@ var STRIPPED_HOST_CAPABILITIES = /* @__PURE__ */ new Set([
   BINARY_WORKSPACE_READ_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
   CODEX_DOWNLOAD_CAPABILITY,
+  ACP_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   WORKSPACE_DOWNLOAD_2M_CAPABILITY,
@@ -140203,6 +140232,7 @@ function collectGatewayCapabilities(deps, hostCapabilities) {
   if (deps.harnessRemote !== void 0 && remoteAvailable) extras.push("harness.remote.stream.transfer.v1", "harness.remote.core03.v1");
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
     if (deps.lanUpload) extras.push(LAN_DOWNLOAD_CAPABILITY);
+    if (deps.acp && hostCapabilities.includes("agent.acp.workspace-files.v1")) extras.push(ACP_DOWNLOAD_CAPABILITY);
     if (deps.harnessRemote.supportsCodexDownload()) extras.push(CODEX_DOWNLOAD_CAPABILITY);
     if (deps.enableLargeSecureMessages) extras.push(WORKSPACE_DOWNLOAD_4M_CAPABILITY);
     extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_DOWNLOAD_2M_CAPABILITY, WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);

@@ -101,6 +101,7 @@ export interface BackgroundJob {
 
 export interface SessionTools {
   readonly downloads?: WorkspaceDownloads
+  readonly acpDownload?: true
   downloadLimit?(): number
   watchJobs?(sessionId: string, signal: AbortSignal): Promise<RemoteGatewayStream>
   followJob?(sessionId: string, jobId: string, signal: AbortSignal, from?: number): Promise<RemoteGatewayStream>
@@ -301,7 +302,16 @@ export class HarnessSessionTools implements SessionTools {
 
 /** ACP workspace/terminal carrier. The Host keeps the same path and ownership checks. */
 export class AcpSessionTools implements SessionTools {
-  constructor(private readonly client: AgentAcpClient, private readonly backend: string, readonly downloadLimit?: () => number) {}
+  readonly acpDownload = true
+  readonly downloads?: WorkspaceDownloads
+  constructor(
+    private readonly client: AgentAcpClient,
+    private readonly backend: string,
+    readonly downloadLimit?: () => number,
+    downloads?: WorkspaceDownloads,
+  ) {
+    if (downloads?.acpBinary) this.downloads = downloads
+  }
   private sessionScope(sessionId: string) {
     const prefix = `${this.backend}:`
     const nativeId = sessionId.startsWith(prefix) ? sessionId.slice(prefix.length) : sessionId

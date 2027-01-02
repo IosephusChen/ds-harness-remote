@@ -4,7 +4,7 @@ import { IMAGE_EXTENSION_TYPES, imagePreviewMetadata, matchesPreviewMime, previe
 import { MAX_PDF_PREVIEW_BYTES, type SessionTools, type WorkspaceFileStat } from './session-tools'
 import { decodeUtf8Bytes } from './utf8'
 
-export type WorkspaceReader = Pick<SessionTools, 'downloads' | 'downloadLimit' | 'statFile' | 'readBytes' | 'officeGeneration' | 'renderOfficePdf'>
+export type WorkspaceReader = Pick<SessionTools, 'acpDownload' | 'downloads' | 'downloadLimit' | 'statFile' | 'readBytes' | 'officeGeneration' | 'renderOfficePdf'>
 export type PreviewKind = 'text' | 'image' | 'pdf' | 'office' | 'video' | 'unsupported'
 
 /** Local image decoding budget. File transfers use the current connection limit. */
@@ -200,7 +200,7 @@ async function readBoundedChunks(
   onProgress?.({ receivedBytes: read, totalBytes: total })
   // Older Hosts advertise binary downloads for Harness only.
   if (tools.downloads?.binary && (!sessionId.startsWith('codex:') || tools.downloads.codexBinary)) {
-    await tools.downloads.stream({ sessionId, path, maxBytes: limit, expectedBytes: total, signal }, async (bytes, offset, totalBytes) => {
+    await tools.downloads.stream({ sessionId, acp: tools.acpDownload, path, maxBytes: limit, expectedBytes: total, signal }, async (bytes, offset, totalBytes) => {
       await write(bytes)
       assertActive(signal)
       read = offset + bytes.byteLength
@@ -448,7 +448,7 @@ function base64Length(maxBytes: number): number {
   return 4 * Math.ceil(maxBytes / 3)
 }
 
-/** The shared Gateway restores byte arrays; ACP and older carriers keep Base64. */
+/** The shared Gateway restores byte arrays; legacy ACP and older carriers keep Base64. */
 function previewBytes(value: unknown, maxBytes: number): Uint8Array {
   if (value instanceof Uint8Array) {
     if (value.byteLength > maxBytes) throw invalid('The Host returned a preview payload larger than allowed.')

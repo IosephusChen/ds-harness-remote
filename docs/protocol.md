@@ -1507,6 +1507,11 @@ RPC 时仍收到原有格式。显式字节窗口继续使用原有 RPC。
 Server 下发 `maxUploadBytes` 时以该值为准（不超过 1 GiB）。LAN/P2P 直连每个文件最多 1 GiB。
 Host 不写入文件。
 
+ACP 原文件下载和预览需同时声明 `workspace.download.binary.v1` 和 `workspace.download.acp.v1`。
+客户端在 `workspace.download.open` 中传入 `acp:true` 和带后端前缀的公开会话 ID。Host 将传输绑定到当前
+ACP 连接，首次 stat、逐块读取和最终 stat 都复核会话归属、后端和工作区权限。ACP 禁止 Office 转换。
+缺少能力时沿用 ACP 工具读取，已发起的二进制下载失败后不重开。
+
 Codex 原文件下载和预览需同时声明 `workspace.download.binary.v1` 和 `workspace.download.codex.v1`。
 Host 在原 Codex 线程授权范围内逐块读取二进制数据。缺少任一能力时移动端沿用显式范围的
 `workspaceFiles/readBytes` Base64 响应。二进制传输失败不自动重开或切换协议。
@@ -2012,7 +2017,7 @@ workspace.upload.commit
 
 Host 在认证后的 `harness.transport.describe` 中同时声明 `workspace.download.binary.v1`
 和 `workspace.download.lan.v1` 时，Android 可为至少 1 MiB 的原文件申请独立数据通道。
-Codex 仍需 `workspace.download.codex.v1`。转换后的 Office 文档不使用此通道。
+Codex 仍需 `workspace.download.codex.v1`，ACP 仍需 `workspace.download.acp.v1`。转换后的 Office 文档不使用此通道。
 
 1. Client 在原加密连接调用 `workspace.download.open` 并校验描述符。首块前调用
    `workspace.download.lan.open`，传入 `{sessionId,transferId,address}`。Host 只接受本连接、

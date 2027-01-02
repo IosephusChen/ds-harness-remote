@@ -76,6 +76,13 @@ export class AcpPeerBridge {
     private readonly logger?: SafeLogger,
   ) {}
 
+  async readDownload(endpoint: 'stat' | 'readBytes', args: Record<string, unknown>) {
+    this.requireOpen()
+    const result = await this.domain.readDownload(this.context.connectionId, this, endpoint, args)
+    this.requireOpen()
+    return result
+  }
+
   async call(input: unknown): Promise<unknown> {
     return this.callDomain(input, true)
   }

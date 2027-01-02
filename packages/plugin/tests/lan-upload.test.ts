@@ -228,3 +228,34 @@ it('allows only the bound open download on a pinned socket and retires it with i
   await expect(second.rpc('workspace.download.chunk', { transferId: next.transferId, index: 0 })).rejects.toThrow()
   peer.closeAll()
 })
+
+it('binds LAN chunks and final stat to the ACP reader selected at open', async () => {
+  const s = await setup()
+  const file = { bytes: 1048576, absolutePath: '/fixture', version: '1' }
+  const downloads = new WorkspaceDownloadPeer(async () => { throw new Error('unexpected Harness read') }, () => file.bytes)
+  const harnessRemote = {
+    supportsBinaryWorkspaceRead: () => true, supportsCodexDownload: () => false, workspaceDownloads: downloads,
+  } as unknown as HarnessRemoteBridge
+  const sessionId = 'cursor:native-1'
+  const readDownload = vi.fn(async (method: string, args: Record<string, unknown>) => {
+    expect(args.workspaceFileScopeId).toBe(sessionId)
+    if (method === 'stat') return { ok: true, value: file }
+    const { offset, length } = args.range as { offset: number; length: number }
+    return { ok: true, value: { ...file, offset, data: new Uint8Array(length).fill(71), eof: offset + length === file.bytes } }
+  })
+  const acp = { readDownload } as unknown as import('../src/acp/peer-bridge.js').AcpPeerBridge
+  const capabilities = () => ['harness.remote.v3', 'agent.acp.workspace-files.v1', 'workspace.download.acp.v1']
+  const router = new RpcRouter({ harnessRemote, acp, capabilities, lanUpload: s.host })
+  const describe = createRpcRequest('harness.transport.describe', {})
+  const advertised = { payload: { result: { capabilities: expect.arrayContaining(['workspace.download.acp.v1']) } } }
+  expect(await router.handle(describe)).toMatchObject(advertised)
+  expect(await new RpcRouter({ harnessRemote, capabilities }).handle(describe)).not.toMatchObject(advertised)
+  const opened = await router.handle(createRpcRequest('workspace.download.open', { acp: true, sessionId, path: 'fixture', chunkBytes: file.bytes }))
+  const { transferId } = (opened.payload as { result: { transferId: string } }).result
+  const ticket = await router.handle(createRpcRequest('workspace.download.lan.open', { sessionId, transferId, address }))
+  const client = await connect((ticket.payload as { result: LanDownloadOffer }).result, s.client, s.server)
+  const chunk = await client.rpc('workspace.download.chunk', { transferId, index: 0 })
+  expect(chunk.data.byteLength).toBe(file.bytes)
+  expect(chunk.data[0]).toBe(71)
+  expect(readDownload.mock.calls.map(([endpoint]) => endpoint)).toEqual(['stat', 'readBytes', 'stat'])
+})

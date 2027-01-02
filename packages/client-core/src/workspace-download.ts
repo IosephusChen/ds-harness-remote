@@ -2,7 +2,7 @@ import {
   HARNESS_API_TRANSFER_CHUNK_BYTES, MEMBER_RELAY_UPLOAD_CAPABILITY, LAN_DOWNLOAD_CAPABILITY, LAN_DOWNLOAD_MIN_BYTES,
   WORKSPACE_DOWNLOAD_4M_CAPABILITY, WORKSPACE_DOWNLOAD_4M_BYTES,
   WORKSPACE_DOWNLOAD_2M_CAPABILITY, WORKSPACE_DOWNLOAD_2M_BYTES,
-  CODEX_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES,
+  ACP_DOWNLOAD_CAPABILITY, CODEX_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES,
   WORKSPACE_DOWNLOAD_WINDOW, WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   workspaceDownloadDescriptorSchema, workspaceUploadMaxBytes, parseWorkspaceUploadRelayMaxBytes,
@@ -13,6 +13,7 @@ import { RemoteGatewayError } from './remote-gateway.js'
 type Request = {
   sessionId: string
   path: string
+  acp?: true
   signal?: AbortSignal
   maxBytes: number
   expectedBytes?: number
@@ -38,6 +39,7 @@ export class WorkspaceDownloads {
   private readonly chunkBytes?: number
   private readonly direct2m: boolean
   private readonly direct4m: boolean
+  readonly acpBinary: boolean
   readonly codexBinary: boolean
 
   constructor(
@@ -52,6 +54,7 @@ export class WorkspaceDownloads {
     this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY)
     this.maxUploadBytes = parseWorkspaceUploadRelayMaxBytes(capabilities)
     this.binary = capabilities.includes(WORKSPACE_DOWNLOAD_CAPABILITY)
+    this.acpBinary = this.binary && capabilities.includes(ACP_DOWNLOAD_CAPABILITY)
     this.codexBinary = this.binary && capabilities.includes(CODEX_DOWNLOAD_CAPABILITY)
     this.office = this.binary && capabilities.includes(WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY)
     if (capabilities.includes(WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY)) this.chunkBytes = WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES
@@ -72,7 +75,7 @@ export class WorkspaceDownloads {
   }
 
   async stream(request: Request, write: Write, render?: { office: Office; timeoutMs: number }) {
-    if (!this.binary || (render && !this.office)) throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'Download unavailable.')
+    if (!this.binary || (request.acp && (!this.acpBinary || render)) || (render && !this.office)) throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'Download unavailable.')
     const { sessionId, path, signal, maxBytes, expectedBytes } = request
     const check = (total: number) => {
       if (signal?.aborted) throw new RemoteGatewayError('RPC_ABORTED', 'Download cancelled.')
@@ -91,7 +94,7 @@ export class WorkspaceDownloads {
     if (direct() && this.direct2m) requestedBytes = WORKSPACE_DOWNLOAD_2M_BYTES
     if (direct() && this.direct4m && this.client.largeMessagesNegotiated) requestedBytes = WORKSPACE_DOWNLOAD_4M_BYTES
     const opened = await this.client.rpc<{ transferId?: unknown }>('workspace.download.open', {
-      sessionId, path, ...(window && { window }), ...(requestedBytes && { chunkBytes: requestedBytes }), ...(render && { office: render.office }),
+      sessionId, path, ...(request.acp && { acp: true }), ...(window && { window }), ...(requestedBytes && { chunkBytes: requestedBytes }), ...(render && { office: render.office }),
     }, signal, render && { timeoutMs: render.timeoutMs })
     const id = workspaceDownloadDescriptorSchema.shape.transferId.safeParse(opened?.transferId)
     if (!id.success) throw invalid()
