@@ -1811,6 +1811,55 @@ describe('DSH Go Hive', () => {
     hive.close()
   })
 
+  it('rejects a concurrent model or effort change while one is in flight', async () => {
+    const { hive, acp } = fixture(true, ['opencode'])
+    let current = 'm2'
+    let effort: string | undefined = 'low'
+    let selectCalls = 0
+    let releaseSelect: ((value: unknown) => void) | undefined
+    acp.callHive.mockImplementation(async (input: unknown) => {
+      const { method, params = {} } = input as { method: string; params?: Record<string, unknown> }
+      if (method === 'session/new') return { sessionId: 's' }
+      if (method === 'dsh/sessionModes') return {}
+      if (method === 'dsh/sessionModels') return acpModelCatalog(current, effort)
+      if (method === 'dsh/selectModel') {
+        selectCalls++
+        if (selectCalls === 1) return new Promise(resolve => { releaseSelect = resolve })
+        current = String(params.model)
+        effort = params.reasoningEffort as string | undefined
+        return {
+          selected: { provider: 'opencode', model: current, ...(effort === undefined ? {} : { reasoningEffort: effort }) },
+        }
+      }
+      return {}
+    })
+    const send = (request: unknown) => hive.call(envelope(request))
+    const opened = await send({ op: 'open', backend: 'acp:opencode', feed: true, target: { kind: 'create', cwd: '/project' } })
+    expect(opened).toMatchObject({
+      ok: true, result: { capabilities: { models: { current: 'm2' }, effort: { current: 'low' } } },
+    })
+    const { key } = opened.result as { key: string }
+    const first = send({ op: 'effort', key, effort: 'high' })
+    await vi.waitFor(() => expect(selectCalls).toBe(1))
+    expect(await send({ op: 'model', key, model: 'm1' })).toMatchObject({ ok: false, error: { code: 'failed' } })
+    expect(await send({ op: 'effort', key, effort: 'low' })).toMatchObject({ ok: false, error: { code: 'failed' } })
+    expect(selectCalls).toBe(1)
+    current = 'm2'
+    effort = 'high'
+    releaseSelect?.({ selected: { provider: 'opencode', model: 'm2', reasoningEffort: 'high' } })
+    expect(await first).toMatchObject({
+      ok: true, result: { effort: { current: 'high', levels: [{ id: 'low' }, { id: 'high' }] } },
+    })
+    expect(await send({ op: 'capabilities', key })).toMatchObject({
+      ok: true, result: { models: { current: 'm2' }, effort: { current: 'high' } },
+    })
+    expect(await send({ op: 'model', key, model: 'm1' })).toMatchObject({
+      ok: true, result: { kind: 'switched', models: { current: 'm1' } },
+    })
+    expect(selectCalls).toBe(2)
+    hive.close()
+  })
+
   it('clears the model menu when the recent catalog is empty or its session closes', async () => {
     const { hive, acp } = fixture(true, ['opencode'])
     let catalog: unknown = acpModelCatalog('m2', 'low')

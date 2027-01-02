@@ -90,7 +90,7 @@ export interface Agent { id: string; label: string; acp?: string }
 export class ModeUnavailable extends Error {}
 export class RoomLimit extends Error {}
 export class ModelChangeRefused extends Error {
-  constructor(readonly reason: 'unavailable' | 'busy' = 'unavailable') { super(reason) }
+  constructor(readonly reason: 'unavailable' | 'busy' | 'pending' = 'unavailable') { super(reason) }
 }
 
 function modeRejectionMemberIndex(request: JsonRecord, field: string, member: number, key: unknown) {
@@ -199,6 +199,7 @@ export class Session {
   models?: HiveModelsCapability
   effort?: HiveEffortCapability
   modelsChecked = false
+  modelChanging = false
   private modelEpoch = 0
   private modelRefreshSequence = 0
   private activeModelRefresh = 0

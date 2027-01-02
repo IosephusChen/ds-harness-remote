@@ -148689,6 +148689,7 @@ var Session2 = class {
   models;
   effort;
   modelsChecked = false;
+  modelChanging = false;
   modelEpoch = 0;
   modelRefreshSequence = 0;
   activeModelRefresh = 0;
@@ -149441,39 +149442,45 @@ async function changeHiveModel(ctx, session3, model, reasoningEffort) {
   const backend = session3.agent.acp;
   if (!backend || !ctx.acp) throw new ModelChangeRefused();
   if (session3.busy || session3.pendingSubmit) throw new ModelChangeRefused("busy");
+  if (session3.modelChanging) throw new ModelChangeRefused("pending");
+  session3.modelChanging = true;
   const live = () => !ctx.isClosed() && ctx.sessions.get(session3.key) === session3;
-  let reply;
   try {
-    reply = await ctx.acp.callHive({
-      method: "dsh/selectModel",
-      params: {
-        sessionId: session3.sessionId,
-        backend,
-        model,
-        ...reasoningEffort === void 0 ? {} : { reasoningEffort }
-      }
-    });
-  } catch {
-    throw new ModelChangeRefused();
-  }
-  if (!live()) throw new ModelChangeRefused();
-  const selected = record6(record6(reply).selected);
-  const nextModel = string4(selected.model) ?? model;
-  const nextEffort = string4(selected.reasoningEffort) ?? reasoningEffort;
-  const aligned = () => session3.models?.current === nextModel && (nextEffort === void 0 || session3.effort?.current === nextEffort);
-  await refreshSessionModels(ctx, session3);
-  if (!live()) throw new ModelChangeRefused();
-  if (!aligned()) {
+    let reply;
+    try {
+      reply = await ctx.acp.callHive({
+        method: "dsh/selectModel",
+        params: {
+          sessionId: session3.sessionId,
+          backend,
+          model,
+          ...reasoningEffort === void 0 ? {} : { reasoningEffort }
+        }
+      });
+    } catch {
+      throw new ModelChangeRefused();
+    }
+    if (!live()) throw new ModelChangeRefused();
+    const selected = record6(record6(reply).selected);
+    const nextModel = string4(selected.model) ?? model;
+    const nextEffort = string4(selected.reasoningEffort) ?? reasoningEffort;
+    const aligned = () => session3.models?.current === nextModel && (nextEffort === void 0 || session3.effort?.current === nextEffort);
     await refreshSessionModels(ctx, session3);
     if (!live()) throw new ModelChangeRefused();
+    if (!aligned()) {
+      await refreshSessionModels(ctx, session3);
+      if (!live()) throw new ModelChangeRefused();
+    }
+    if (!aligned() && session3.noteModelSelection(nextModel, nextEffort)) session3.state();
+    ctx.modelMenus.set(backend, session3);
+    return session3.models?.options.length ? {
+      kind: "switched",
+      models: session3.models,
+      effort: session3.effort ?? { current: null, levels: [] }
+    } : { kind: "switched" };
+  } finally {
+    session3.modelChanging = false;
   }
-  if (!aligned() && session3.noteModelSelection(nextModel, nextEffort)) session3.state();
-  ctx.modelMenus.set(backend, session3);
-  return session3.models?.options.length ? {
-    kind: "switched",
-    models: session3.models,
-    effort: session3.effort ?? { current: null, levels: [] }
-  } : { kind: "switched" };
 }
 async function handleSessionModel(ctx, req, session3) {
   if (!session3.agent.acp || !ctx.acp || !session3.models?.options.some((option) => option.id === req.model)) {
@@ -150291,7 +150298,13 @@ var HiveHost = class {
       }
       if (error62 instanceof ModelChangeRefused) {
         logger2?.warn("hive request rejected", { operation, field: "model", reason: error62.reason });
-        return error62.reason === "busy" ? { ok: false, error: { code: "failed", message: "Stop the current reply before changing the model." } } : { ok: false, error: { code: "unsupported", message: "This agent does not offer the selected model or reasoning effort." } };
+        if (error62.reason === "busy") {
+          return { ok: false, error: { code: "failed", message: "Stop the current reply before changing the model." } };
+        }
+        if (error62.reason === "pending") {
+          return { ok: false, error: { code: "failed", message: "A model change is already in progress. Wait for it to finish." } };
+        }
+        return { ok: false, error: { code: "unsupported", message: "This agent does not offer the selected model or reasoning effort." } };
       }
       logger2?.warn("hive request failed", { operation });
       return { ok: false, error: { code: "failed", message: "Agent operation could not be confirmed." } };

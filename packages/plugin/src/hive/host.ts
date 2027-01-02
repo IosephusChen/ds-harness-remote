@@ -733,9 +733,13 @@ export class HiveHost {
       }
       if (error instanceof ModelChangeRefused) {
         logger?.warn('hive request rejected', { operation, field: 'model', reason: error.reason })
-        return error.reason === 'busy'
-          ? { ok: false, error: { code: 'failed', message: 'Stop the current reply before changing the model.' } }
-          : { ok: false, error: { code: 'unsupported', message: 'This agent does not offer the selected model or reasoning effort.' } }
+        if (error.reason === 'busy') {
+          return { ok: false, error: { code: 'failed', message: 'Stop the current reply before changing the model.' } }
+        }
+        if (error.reason === 'pending') {
+          return { ok: false, error: { code: 'failed', message: 'A model change is already in progress. Wait for it to finish.' } }
+        }
+        return { ok: false, error: { code: 'unsupported', message: 'This agent does not offer the selected model or reasoning effort.' } }
       }
       logger?.warn('hive request failed', { operation })
       return { ok: false, error: { code: 'failed', message: 'Agent operation could not be confirmed.' } }

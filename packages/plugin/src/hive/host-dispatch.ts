@@ -460,44 +460,50 @@ async function changeHiveModel(
   const backend = session.agent.acp
   if (!backend || !ctx.acp) throw new ModelChangeRefused()
   if (session.busy || session.pendingSubmit) throw new ModelChangeRefused('busy')
+  if (session.modelChanging) throw new ModelChangeRefused('pending')
+  session.modelChanging = true
   const live = () => !ctx.isClosed() && ctx.sessions.get(session.key) === session
-  let reply: unknown
   try {
-    reply = await ctx.acp.callHive({
-      method: 'dsh/selectModel',
-      params: {
-        sessionId: session.sessionId,
-        backend,
-        model,
-        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-      },
-    })
-  } catch {
-    throw new ModelChangeRefused()
-  }
-  if (!live()) throw new ModelChangeRefused()
-  const selected = record(record(reply).selected)
-  const nextModel = string(selected.model) ?? model
-  const nextEffort = string(selected.reasoningEffort) ?? reasoningEffort
-  const aligned = () => session.models?.current === nextModel
-    && (nextEffort === undefined || session.effort?.current === nextEffort)
-  await refreshSessionModels(ctx, session)
-  if (!live()) throw new ModelChangeRefused()
-  if (!aligned()) {
-    // The catalog read may have raced the selection. Retry once rather than
-    // dropping effort levels that only the adapter can report.
+    let reply: unknown
+    try {
+      reply = await ctx.acp.callHive({
+        method: 'dsh/selectModel',
+        params: {
+          sessionId: session.sessionId,
+          backend,
+          model,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        },
+      })
+    } catch {
+      throw new ModelChangeRefused()
+    }
+    if (!live()) throw new ModelChangeRefused()
+    const selected = record(record(reply).selected)
+    const nextModel = string(selected.model) ?? model
+    const nextEffort = string(selected.reasoningEffort) ?? reasoningEffort
+    const aligned = () => session.models?.current === nextModel
+      && (nextEffort === undefined || session.effort?.current === nextEffort)
     await refreshSessionModels(ctx, session)
     if (!live()) throw new ModelChangeRefused()
+    if (!aligned()) {
+      // The catalog read may have raced the selection. Retry once rather than
+      // dropping effort levels that only the adapter can report.
+      await refreshSessionModels(ctx, session)
+      if (!live()) throw new ModelChangeRefused()
+    }
+    if (!aligned() && session.noteModelSelection(nextModel, nextEffort)) session.state()
+    ctx.modelMenus.set(backend, session)
+    return session.models?.options.length
+      ? {
+          kind: 'switched' as const,
+          models: session.models,
+          effort: session.effort ?? { current: null, levels: [] },
+        }
+      : { kind: 'switched' as const }
+  } finally {
+    session.modelChanging = false
   }
-  if (!aligned() && session.noteModelSelection(nextModel, nextEffort)) session.state()
-  ctx.modelMenus.set(backend, session)
-  return session.models?.options.length
-    ? {
-        kind: 'switched' as const,
-        models: session.models,
-        effort: session.effort ?? { current: null, levels: [] },
-      }
-    : { kind: 'switched' as const }
 }
 
 async function handleSessionModel(
