@@ -1,3 +1,4 @@
+import { RelayDownloadRate } from './relay-download-rate.js'
 import { reconnectDelay } from './reconnect-delay.js'
 import { AgentShareLease } from './agent-share.js'
 import { createHash } from 'node:crypto'
@@ -77,6 +78,7 @@ import { isIpv6OnLink } from './ipv6-on-link.js'
 import { hasStunIceServer, warnIfNoStunIceServer } from './ice-servers.js'
 
 interface WebSocketLike {
+  readonly bufferedAmount?: number
   readonly readyState: number
   binaryType?: string
   onopen: ((event: unknown) => void) | null
@@ -1087,7 +1089,7 @@ export class HostServerConnection {
       : 'Relay'
     const transmit = viaWebRtc
       ? (ciphertext: Uint8Array) => tunnel.rtc!.send(ciphertext)
-      : (ciphertext: Uint8Array) => this.sendRelay(tunnel, ciphertext)
+      : (ciphertext: Uint8Array, download?: RelayDownloadRate) => this.sendRelay(tunnel, ciphertext, download)
     const allowTransportUpgrade = this.rtcFactoryProvider !== undefined
       && !this.config.forceRelay
       && this.tunnelAllowsWebRtc(tunnel)
@@ -1728,7 +1730,7 @@ export class HostServerConnection {
     } satisfies TransportSelectedPayload)
   }
 
-  private async sendRelay(tunnel: PendingTunnel, ciphertext: Uint8Array): Promise<void> {
+  private async sendRelay(tunnel: PendingTunnel, ciphertext: Uint8Array, download?: RelayDownloadRate): Promise<void> {
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === undefined) {
       throw new Error('Relay tunnel closed')
     }
@@ -1748,12 +1750,15 @@ export class HostServerConnection {
       : encodeControlFrame(createControlFrame('relay', relayPayload), this.controlFrameLimits)
     const wireBytes = Buffer.byteLength(wireFrame, 'utf8')
     const pacer = tunnel.relayPacer ??= new RelaySendPacer({ burstBytes: HOST_RELAY_WINDOW_BYTES })
+    const highWaterBytes = Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes)
+    if (download && (socket.bufferedAmount ?? 0) > highWaterBytes) download.backoff()
     await pacer.consume(
       wireBytes,
       () => this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.channel !== undefined && socket.readyState === 1,
+      download?.bytesPerSecond,
     )
     // Reserve space for the encoded frame, including its base64 and envelope overhead.
-    await waitForRelayCapacity(socket, { highWaterBytes: Math.max(0, HOST_RELAY_WINDOW_BYTES - wireBytes) })
+    await waitForRelayCapacity(socket, { highWaterBytes })
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === undefined) {
       throw new Error('Relay tunnel closed')
     }
@@ -2139,6 +2144,7 @@ const LARGE_RPC_RESPONSE_PRIORITY_THRESHOLD_BYTES = 32 * 1024
 export class ServerNoiseChannel implements AuthenticatedPeerChannel {
   get memberRelayUpload(): boolean { return (this.tunnel.memberUploadExpiresAt ?? 0) > Date.now() }
   get maxUploadBytes(): number | undefined { return this.tunnel.maxUploadBytes }
+  private readonly downloadRate = new RelayDownloadRate()
   private readonly sends = new SerialSend(() => 2 * this.outgoing.maxMessageBytes)
   readonly security
   readonly peerDeviceId: string
@@ -2156,7 +2162,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
 
   constructor(
     private readonly tunnel: PendingTunnel,
-    private readonly transmit: (ciphertext: Uint8Array) => Promise<void>,
+    private readonly transmit: (ciphertext: Uint8Array, download?: RelayDownloadRate) => Promise<void>,
     private readonly onClose: () => Promise<void>,
     mode: 'LAN' | 'P2P' | 'TURN' | 'Relay',
     createTransportUpgradeHost?: AuthenticatedPeerChannel['createTransportUpgradeHost'],
@@ -2315,6 +2321,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
       try {
         if (this.closed) throw new Error('secure channel is closed')
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error('Control lease expired')
+        const download = this.mode === 'Relay' ? this.downloadRate.begin(message) : undefined
         for (const plaintext of this.outgoing.encode(encoded)) {
           if (this.tunnel.share && !this.tunnel.share.valid()) throw new Error('Share lease expired')
           if (this.closed) throw new Error('Secure channel closed')
@@ -2323,7 +2330,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
           if (this.transmitSequenced !== undefined) {
             await this.transmitSequenced(frameCounter, ciphertext)
           } else {
-            await this.transmit(ciphertext)
+            await this.transmit(ciphertext, download)
           }
         }
       } catch (error) {

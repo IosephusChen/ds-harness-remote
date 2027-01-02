@@ -80,7 +80,7 @@ export class RelaySendPacer {
     for (const wake of pending) wake()
   }
 
-  async consume(bytes: number, isAlive?: () => boolean): Promise<void> {
+  async consume(bytes: number, isAlive?: () => boolean, rate = this.bytesPerSecond): Promise<void> {
     const assertAlive = (): void => {
       if (this.closed || (isAlive !== undefined && !isAlive())) {
         throw new Error('Relay transport closed')
@@ -93,13 +93,13 @@ export class RelaySendPacer {
       const current = this.now()
       const elapsedMs = Math.max(0, current - this.lastRefillAt)
       this.lastRefillAt = current
-      this.tokens = Math.min(this.burstBytes, this.tokens + (elapsedMs * this.bytesPerSecond) / 1000)
+      this.tokens = Math.min(this.burstBytes, this.tokens + (elapsedMs * rate) / 1000)
     }
     refill()
     const target = Math.min(cost, this.burstBytes)
     while (this.tokens < target) {
       const deficit = target - this.tokens
-      const waitMs = Math.max(1, Math.ceil((deficit / this.bytesPerSecond) * 1000))
+      const waitMs = Math.max(1, Math.ceil((deficit / rate) * 1000))
       if (this.customSleep !== undefined) {
         await this.customSleep(waitMs)
       } else {
