@@ -23,12 +23,13 @@ const binaryChunkParams = scope.extend({ offset: z.number().int().min(0), data: 
 type Result = { name: string; path: string; bytes: number }
 type Upload = {
   sessionId: string; name: string; totalBytes: number; received: number; touched: number
-  root: string; sourceRoot: string; dev: number; ino: number; temp: string; handle?: FileHandle
-  hostId?: string
-  exec?: { hostId: string; rootDev: number; rootIno: number; tempDev: number; tempIno: number }
+  root: string; sourceRoot: string; temp: string
   authorityCheckedAt: number; authorityBytes: number; encoding?: 'binary-v1'
   reservation: UploadReservation
-}
+} & (
+  | { hostId?: undefined; exec?: undefined; dev: bigint; ino: bigint; handle: FileHandle }
+  | { hostId: string; exec: { hostId: string; rootDev: number; rootIno: number; tempDev: number; tempIno: number } }
+)
 
 /** One authenticated peer owns this bounded, ephemeral upload service. */
 export class WorkspaceUploadHost {
@@ -112,9 +113,11 @@ export class WorkspaceUploadHost {
     if (target.hostId !== undefined) return this.beginExec(p, { ...target, hostId: target.hostId })
     const sourceRoot = target.root
     const root = await realpath(sourceRoot)
-    const directory = await stat(root)
+    // NTFS file IDs can exceed Number.MAX_SAFE_INTEGER. Keep local identity
+    // checks exact, including cleanup. Only the quota bucket uses a numeric dev.
+    const directory = await stat(root, { bigint: true })
     if (!directory.isDirectory()) throw failure('UPLOAD_WORKSPACE_UNAVAILABLE')
-    const reservation = await this.budget.reserve(root, directory.dev, p.sessionId, p.totalBytes)
+    const reservation = await this.budget.reserve(root, Number(directory.dev), p.sessionId, p.totalBytes)
     const temp = join(root, `.dsh-upload-${randomUUID()}.part`)
     let handle: FileHandle
     try { handle = await open(temp, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0), 0o600) }
@@ -185,8 +188,6 @@ export class WorkspaceUploadHost {
       root,
       sourceRoot: target.root,
       hostId: target.hostId,
-      dev: begin.dev,
-      ino: begin.ino,
       temp: begin.temp,
       exec: {
         hostId: target.hostId,
@@ -295,9 +296,11 @@ export class WorkspaceUploadHost {
     const handle = upload.handle
     if (handle === undefined) throw failure('UPLOAD_FAILED')
     await handle.sync()
-    const original = await handle.stat()
-    const temp = await lstat(upload.temp)
-    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== upload.totalBytes) throw failure('UPLOAD_WORKSPACE_CHANGED')
+    const original = await handle.stat({ bigint: true })
+    const temp = await lstat(upload.temp, { bigint: true })
+    if (!temp.isFile() || temp.dev !== original.dev || temp.ino !== original.ino || temp.size !== BigInt(upload.totalBytes)) {
+      throw failure('UPLOAD_WORKSPACE_CHANGED')
+    }
     const extension = extname(upload.name)
     const stem = upload.name.slice(0, upload.name.length - extension.length)
     for (let suffix = 0; suffix < 10_000; suffix++) {
@@ -380,7 +383,7 @@ export class WorkspaceUploadHost {
       return
     }
     if (await realpath(upload.root) !== upload.root) throw failure('UPLOAD_WORKSPACE_CHANGED')
-    const directory = await stat(upload.root)
+    const directory = await stat(upload.root, { bigint: true })
     if (!directory.isDirectory() || directory.dev !== upload.dev || directory.ino !== upload.ino) throw failure('UPLOAD_WORKSPACE_CHANGED')
   }
 
@@ -413,12 +416,12 @@ export class WorkspaceUploadHost {
       return
     }
     if (upload.handle === undefined) return
-    const original = await upload.handle.stat().catch(() => undefined)
+    const original = await upload.handle.stat({ bigint: true }).catch(() => undefined)
     await upload.handle.close().catch(() => undefined)
     // Do not follow a replaced root or remove a substituted temporary entry.
     try {
-      const root = await lstat(upload.root)
-      const temp = await lstat(upload.temp)
+      const root = await lstat(upload.root, { bigint: true })
+      const temp = await lstat(upload.temp, { bigint: true })
       if (original && root.isDirectory() && root.dev === upload.dev && root.ino === upload.ino
         && temp.isFile() && temp.dev === original.dev && temp.ino === original.ino) await unlink(upload.temp)
     } catch { /* Missing/replaced directories are never followed during cleanup. */ }
