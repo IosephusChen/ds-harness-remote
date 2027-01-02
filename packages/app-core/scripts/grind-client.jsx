@@ -8,15 +8,23 @@ const send = message => window.ReactNativeWebView.postMessage(JSON.stringify(mes
 // Only the board settings may cross the document boundary. Never persist
 // course content, drafts, history, or arbitrary keys from the packaged client.
 const boardKey = 'dsh-diagnostic-tutor:board'
+// Grind keeps the ten-minute autoplay timer in this document too.
+const positionKey = 'dt2-left-at'
+let positions = null
 let boardSettings = null
 window.grindStorage = {
-  getItem: key => key === boardKey ? boardSettings : null,
+  getItem: key => key === positionKey ? positions : key === boardKey ? boardSettings : null,
   setItem(key, value) {
+    if (key === positionKey) {
+      positions = typeof value === 'string' && value.length <= 16384 ? value : null
+      return
+    }
     if (key !== boardKey || typeof value !== 'string' || value.length > 2048) return
     boardSettings = value
     send({ preferences: JSON.parse(value) })
   },
   removeItem(key) {
+    if (key === positionKey) positions = null
     if (key === boardKey) { boardSettings = null; send({ preferences: null }) }
   },
 }
@@ -78,7 +86,8 @@ async function upload(operation, search, blob, signal) {
   const name = params.get('name')
   const sizes = operation === 'book/photos' ? params.get('sizes').split(',').map(Number) : undefined
   const size = blob.size
-  if (!size || size > 32 * 1024 * 1024) return new Response(JSON.stringify({ ok: false, error: { code: 'too-big' } }), { status: 422 })
+  const limitMiB = /\.(epub|md|markdown|txt)$/i.test(name) ? 20 : 32
+  if (!size || size > limitMiB * 1024 * 1024) return new Response(JSON.stringify({ ok: false, error: { code: limitMiB === 20 ? 'heavy' : 'too-big' } }), { status: 422 })
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
   const step = 768 * 1024
   for (let offset = 0; offset < size; offset += step) {
