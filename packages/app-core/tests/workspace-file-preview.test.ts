@@ -1,7 +1,7 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
 import { RemoteTypertGateway, WorkspaceDownloads, type RemoteClientCore } from '@ds-harness-remote/client-core'
-import { HarnessSessionTools } from '../src/services/session-tools'
+import { AcpSessionTools, HarnessSessionTools } from '../src/services/session-tools'
 import { imagePreviewMetadata, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from '../src/services/image-preview-metadata'
 import {
   classifyWorkspaceFile,
@@ -977,6 +977,30 @@ it('streams a converted XLSX above the secure frame size and saves only the orig
   expect(saved).toBe(original.length)
   expect(rpc.mock.calls.filter(([method]) => method === 'workspace.download.close')).toHaveLength(2)
 }, 15000)
+
+it('keeps older ACP Hosts on tools and never retries a negotiated stream through Base64', async () => {
+  const source = { absolutePath: '/workspace/file.zip', version: VERSION, bytes: 3 }
+  const transferId = '018f4321-1234-7123-8123-123456789abc'
+  const rpc = vi.fn(async (method: string) => {
+    if (method === 'workspace.download.open') return { transferId, totalBytes: 3 }
+    if (method === 'workspace.download.chunk') throw new Error('interrupted')
+    if (method === 'workspace.download.close') return { closed: true }
+    throw new Error('unexpected method')
+  })
+  const core = { rpc, getStats: () => ({ mode: 'P2P' }) } as unknown as RemoteClientCore
+  const workspaceToolCall = vi.fn(async (_id: string, _backend: string, endpoint: string) =>
+    endpoint === 'workspaceFiles/stat' ? source : { ...source, data: 'YWJj', offset: 0, eof: true })
+  const tools = (caps: string[]) => new AcpSessionTools(
+    { workspaceToolCall } as unknown as ConstructorParameters<typeof AcpSessionTools>[0], 'cursor', undefined,
+    new WorkspaceDownloads(core, ['workspace.download.binary.v1', ...caps]))
+  await loadWorkspaceDownload(tools([]), 'cursor:thread', 'file.zip', vi.fn())
+  expect(rpc).not.toHaveBeenCalled()
+  workspaceToolCall.mockClear()
+  await expect(loadWorkspaceDownload(tools(['workspace.download.acp.v1']), 'cursor:thread', 'file.zip', vi.fn())).rejects.toThrow('interrupted')
+  expect(rpc.mock.calls[0]).toMatchObject(['workspace.download.open', { acp: true, sessionId: 'cursor:thread', path: 'file.zip' }, undefined, undefined])
+  expect(workspaceToolCall.mock.calls.map(call => call[2])).toEqual(['workspaceFiles/stat'])
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['workspace.download.open', 'workspace.download.chunk', 'workspace.download.close'])
+})
 
 it('uses negotiated binary downloads for Codex and never reopens a failed stream as Base64', async () => {
   const source = { absolutePath: '/workspace/file.zip', version: VERSION, bytes: 3 }

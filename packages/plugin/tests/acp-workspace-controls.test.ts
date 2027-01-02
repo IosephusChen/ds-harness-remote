@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
+import { WorkspaceDownloadPeer } from '../src/workspace-download-peer.js'
 import { AcpRemoteGateway } from '../src/acp/gateway.js'
 import { AntigravityAcpClient } from '../src/acp/adapters/antigravity-process.js'
 import { cachedAgyModels, parseAgyModels } from '../src/acp/adapters/antigravity/models.js'
@@ -118,6 +119,16 @@ it('ACP tools enforce session authority, containment, terminal ownership and str
           details: { reason },
         })
       }
+      const downloads = new WorkspaceDownloadPeer(async () => { throw new Error('unexpected Harness read') }, () => 8 * 1024 * 1024)
+      const request = { acp: true, sessionId: `${backend}:native-1`, path: 'a.txt', window: 4 }
+      const read = peer.readDownload.bind(peer)
+      await expect(downloads.open(request)).rejects.toMatchObject({ code: 'FEATURE_NOT_SUPPORTED' })
+      await expect(downloads.open({ ...request, office: 'officeKit' }, read)).rejects.toMatchObject({ code: 'FEATURE_NOT_SUPPORTED' })
+      await expect(downloads.open({ ...request, sessionId: wrongBackendScope }, read)).rejects.toMatchObject({ code: 'ACP_WORKSPACE_UNAVAILABLE' })
+      await expect(downloads.open(request, other.readDownload.bind(other))).rejects.toMatchObject({ code: 'CURSOR_SESSION_OWNED' })
+      const { transferId } = await downloads.open(request, read)
+      const chunk = await downloads.chunk({ transferId, index: 0 })
+      expect(Buffer.from(chunk.data).toString()).toBe('shared workspace')
       const outsideArgs = { workspaceFileScopeId: scope, path: externalFile }
       const select = (preset: string) => peer.call({
         method: 'dsh/selectPermission', params: { backend, sessionId: 'native-1', preset },
