@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
-import { GuestRooms, guestWorkspace } from '../src/hive/guest.js'
+import { GuestRooms, guestWorkspace, type VisitingSeat } from '../src/hive/guest.js'
 import { HiveFeeds } from '../src/hive/feed.js'
 import { HiveHost } from '../src/hive/host.js'
 
@@ -274,4 +274,55 @@ it('accepts Go broadcast records without private extensions or permission overri
     expect(b.turns).toEqual(['one'])
     expect(b.backend.call.mock.calls[0]![0]).toEqual({ method: 'thread/start', params: { cwd: '/guest' } })
   } finally { await close() }
+})
+
+it('registers member proposals but requires a matching user assignment before executing and reporting', async () => {
+  await runScenarios([
+    { name: 'phone member', author: 'phone', valid: true },
+    { name: 'mirrored member', author: 'other', valid: true },
+    { name: 'unknown seat', by: 'unknown' },
+    { name: 'wrong host', author: 'other', bound: 'phone' },
+    { name: 'wrong record prefix', prefix: 'other' },
+    { name: 'removed member', removed: true },
+    { name: 'stale assignment', stale: true },
+  ].map(({ name, author = 'phone', bound, by = 'dsh-3', prefix, removed, stale, valid }) => ({ name, run: async () => {
+    const feeds = new HiveFeeds()
+    const append = vi.spyOn(feeds, 'append')
+    const submit = vi.fn(async (_seat: VisitingSeat, _text: string) => {})
+    const guests = new GuestRooms(feeds, submit)
+    guests.index('room', 'phone', true, false)
+    const receive = (n: number, row: Row, node = 'phone') => guests.receive('room', 'phone',
+      { id: n + '.' + node + '.r', at: [n, node], time: n, by: 'you', ...row })
+    receive(1, { open: {} })
+    receive(2, { seat: { id: 'dsh-2', node: feeds.id, agent: 'dsh' } })
+    receive(3, { seat: { id: 'dsh-3', node: bound ?? author, agent: 'dsh' } })
+    if (removed) receive(4, { seatRemove: { seat: 'dsh-3' } })
+    const id = '5.' + (prefix ?? author) + '.r'
+    receive(5, { by, id, add: { id: 't', title: 'title', details: 'body', for: 'dsh-2' } }, author)
+    const assignment = { task: 't', on: id, change: { state: 'doing', who: 'dsh-2' } }
+    receive(6, { ...assignment, by }, author)
+    await tick()
+    expect(submit).not.toHaveBeenCalled()
+    receive(7, { ...assignment, on: stale ? '4.phone.r' : id })
+    await tick()
+    if (valid) {
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ id: 'dsh-2' }), 'body')
+      const seat = submit.mock.calls[0]![0]
+      seat.answer = 'finished'
+      seat.ended(true)
+      expect(append).toHaveBeenCalledWith(feeds.id + '/t/room', expect.objectContaining({
+        task: 't', on: '7.phone.r', change: { state: 'done', result: 'finished', who: 'dsh-2' },
+      }))
+      receive(7, assignment)
+      await tick()
+      expect(submit).toHaveBeenCalledTimes(1)
+    } else {
+      expect(submit).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith(feeds.id + '/t/room', expect.objectContaining({
+        trouble: stale ? 'Task revision mismatch.' : 'Task not found.',
+      }))
+    }
+    guests.close()
+  } })))
 })

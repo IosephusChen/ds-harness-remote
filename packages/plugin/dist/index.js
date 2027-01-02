@@ -147735,11 +147735,20 @@ var Room = class {
 var folder = external_exports.string().min(1).max(4096).optional();
 var binding = external_exports.object({ agent: agentId, node: nodeName, cwd: folder });
 var recordId = external_exports.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
-var command = external_exports.object({
+var guestRecordStamp = external_exports.object({
   id: recordId,
-  at: external_exports.tuple([external_exports.number().int().positive().max(1e12), nodeName]),
-  by: external_exports.literal("you")
-}).and(external_exports.union([
+  at: external_exports.tuple([external_exports.number().int().positive().max(1e12), nodeName])
+});
+var taskAdd = guestRecordStamp.extend({
+  by: nodeName,
+  add: external_exports.object({
+    id: nodeName,
+    title: external_exports.string().min(1).max(512),
+    details: external_exports.string().max(16384).optional(),
+    for: nodeName.nullish()
+  })
+});
+var command = guestRecordStamp.extend({ by: external_exports.literal("you") }).and(external_exports.union([
   external_exports.object({ open: external_exports.object({ cwd: folder }) }),
   external_exports.object({ seat: binding.extend({ id: nodeName }) }),
   external_exports.object({ seatRebind: binding.extend({ seat: nodeName }) }),
@@ -147752,7 +147761,6 @@ var command = external_exports.object({
     start: external_exports.literal(false).optional(),
     about: external_exports.never().optional()
   }),
-  external_exports.object({ add: external_exports.object({ id: nodeName, title: external_exports.string().min(1).max(512), details: external_exports.string().max(16384).optional() }) }),
   external_exports.object({ task: nodeName, on: recordId, change: external_exports.object({ state: external_exports.enum(["doing", "open", "done"]), who: nodeName.nullish() }) })
 ]));
 function guestWorkspace(roots, hint) {
@@ -147809,6 +147817,17 @@ var GuestRooms = class {
   receive(room, owner, body) {
     const visit2 = this.visits.get(room);
     if (!visit2?.joined || visit2.owner !== owner) return;
+    const proposal = taskAdd.safeParse(body);
+    if (proposal.success) {
+      const { id: id7, at: [time4, author2], by, add: add3 } = proposal.data;
+      if (!visit2.opened || (by === "you" ? owner : visit2.nodes.get(by)) !== author2 || !id7.startsWith(time4 + "." + author2 + ".") || author2 === owner && time4 <= visit2.seen) return;
+      if (author2 === owner) visit2.seen = time4;
+      visit2.clock = Math.max(visit2.clock, time4);
+      if (visit2.tasks.size < 64 && !visit2.tasks.has(add3.id)) {
+        visit2.tasks.set(add3.id, { rev: id7, text: add3.details || add3.title });
+      }
+      return;
+    }
     const parsed = command.safeParse(body);
     if (!parsed.success) {
       const result = remoteRecord.safeParse(body);
@@ -147865,14 +147884,17 @@ var GuestRooms = class {
       for (const seat of visit2.seats.values()) {
         if (!row.to.length || row.to.includes(seat.id)) this.dispatch(visit2, seat, row.say);
       }
-    } else if ("add" in row && visit2.tasks.size < 64 && !visit2.tasks.has(row.add.id)) {
-      visit2.tasks.set(row.add.id, { rev: row.id, text: row.add.details || row.add.title });
     } else if ("task" in row) {
       const task = visit2.tasks.get(row.task);
-      if (!task || task.rev !== row.on) return;
+      const seat = row.change.who && visit2.seats.get(row.change.who);
+      if (!task || task.rev !== row.on) {
+        if (seat && !visit2.paused && row.change.state === "doing") {
+          this.reply(visit2, seat, void 0, void 0, task ? "Task revision mismatch." : "Task not found.");
+        }
+        return;
+      }
       task.rev = row.id;
       task.assignee = row.change.state === "doing" ? row.change.who ?? void 0 : void 0;
-      const seat = row.change.who && visit2.seats.get(row.change.who);
       if (seat && !visit2.paused && row.change.state === "doing") {
         this.dispatch(visit2, seat, task.text, { task: row.task, on: row.id });
       }
@@ -147891,7 +147913,7 @@ var GuestRooms = class {
       }
     });
   }
-  reply(visit2, seat, answer, assignment) {
+  reply(visit2, seat, answer, assignment, trouble = "No confirmed reply.") {
     const host = this.feeds.id;
     const put = (body) => {
       const time3 = ++visit2.clock;
@@ -147899,7 +147921,7 @@ var GuestRooms = class {
       this.feeds.append(host + "/t/" + seat.room, { id: id7, at: [time3, host], by: seat.id, time: Date.now(), ...body });
       return id7;
     };
-    put(answer ? { say: answer, to: ["you"], about: assignment?.task } : { trouble: "No confirmed reply." });
+    put(answer ? { say: answer, to: ["you"], about: assignment?.task } : { trouble });
     if (assignment) {
       const task = visit2.tasks.get(assignment.task);
       if (task?.rev === assignment.on) task.rev = put({

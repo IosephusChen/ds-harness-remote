@@ -5,9 +5,17 @@ import { agentId, maxRoomMembers, remoteRecord } from './room.js'
 const folder = z.string().min(1).max(4096).optional()
 const binding = z.object({ agent: agentId, node: nodeName, cwd: folder })
 const recordId = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)
-const command = z.object({
-  id: recordId, at: z.tuple([z.number().int().positive().max(1e12), nodeName]), by: z.literal('you'),
-}).and(z.union([
+const guestRecordStamp = z.object({
+  id: recordId, at: z.tuple([z.number().int().positive().max(1e12), nodeName]),
+})
+const taskAdd = guestRecordStamp.extend({
+  by: nodeName,
+  add: z.object({
+    id: nodeName, title: z.string().min(1).max(512), details: z.string().max(16384).optional(),
+    for: nodeName.nullish(),
+  }),
+})
+const command = guestRecordStamp.extend({ by: z.literal('you') }).and(z.union([
   z.object({ open: z.object({ cwd: folder }) }),
   z.object({ seat: binding.extend({ id: nodeName }) }),
   z.object({ seatRebind: binding.extend({ seat: nodeName }) }),
@@ -16,7 +24,6 @@ const command = z.object({
   z.object({ deleted: z.literal(true) }),
   z.object({ say: z.string().trim().min(1).max(16384), to: z.array(nodeName).max(maxRoomMembers),
     start: z.literal(false).optional(), about: z.never().optional() }),
-  z.object({ add: z.object({ id: nodeName, title: z.string().min(1).max(512), details: z.string().max(16384).optional() }) }),
   z.object({ task: nodeName, on: recordId, change: z.object({ state: z.enum(['doing', 'open', 'done']), who: nodeName.nullish() }) }),
 ]))
 
@@ -103,6 +110,20 @@ export class GuestRooms {
   receive(room: string, owner: string, body: unknown) {
     const visit = this.visits.get(room)
     if (!visit?.joined || visit.owner !== owner) return
+    // A member can propose work, never authorize a turn. In particular, Go's
+    // add.for is a suggestion and cannot substitute for an owner assignment.
+    const proposal = taskAdd.safeParse(body)
+    if (proposal.success) {
+      const { id, at: [time, author], by, add } = proposal.data
+      if (!visit.opened || (by === 'you' ? owner : visit.nodes.get(by)) !== author
+        || !id.startsWith(time + '.' + author + '.') || (author === owner && time <= visit.seen)) return
+      if (author === owner) visit.seen = time
+      visit.clock = Math.max(visit.clock, time)
+      if (visit.tasks.size < 64 && !visit.tasks.has(add.id)) {
+        visit.tasks.set(add.id, { rev: id, text: add.details || add.title })
+      }
+      return
+    }
     const parsed = command.safeParse(body)
     if (!parsed.success) {
       // The owner's log also mirrors accepted guest progress and returns.
@@ -160,14 +181,17 @@ export class GuestRooms {
       for (const seat of visit.seats.values()) {
         if (!row.to.length || row.to.includes(seat.id)) this.dispatch(visit, seat, row.say)
       }
-    } else if ('add' in row && visit.tasks.size < 64 && !visit.tasks.has(row.add.id)) {
-      visit.tasks.set(row.add.id, { rev: row.id, text: row.add.details || row.add.title })
     } else if ('task' in row) {
       const task = visit.tasks.get(row.task)
-      if (!task || task.rev !== row.on) return
+      const seat = row.change.who && visit.seats.get(row.change.who)
+      if (!task || task.rev !== row.on) {
+        if (seat && !visit.paused && row.change.state === 'doing') {
+          this.reply(visit, seat, undefined, undefined, task ? 'Task revision mismatch.' : 'Task not found.')
+        }
+        return
+      }
       task.rev = row.id
       task.assignee = row.change.state === 'doing' ? row.change.who ?? undefined : undefined
-      const seat = row.change.who && visit.seats.get(row.change.who)
       if (seat && !visit.paused && row.change.state === 'doing') {
         this.dispatch(visit, seat, task.text, { task: row.task, on: row.id })
       }
@@ -187,7 +211,7 @@ export class GuestRooms {
     })
   }
 
-  private reply(visit: Visit, seat: VisitingSeat, answer?: string, assignment?: Assignment) {
+  private reply(visit: Visit, seat: VisitingSeat, answer?: string, assignment?: Assignment, trouble = 'No confirmed reply.') {
     const host = this.feeds.id
     const put = (body: Record<string, unknown>) => {
       const time = ++visit.clock
@@ -195,7 +219,7 @@ export class GuestRooms {
       this.feeds.append(host + '/t/' + seat.room, { id, at: [time, host], by: seat.id, time: Date.now(), ...body })
       return id
     }
-    put(answer ? { say: answer, to: ['you'], about: assignment?.task } : { trouble: 'No confirmed reply.' })
+    put(answer ? { say: answer, to: ['you'], about: assignment?.task } : { trouble })
     if (assignment) {
       const task = visit.tasks.get(assignment.task)
       if (task?.rev === assignment.on) task.rev = put({ ...assignment,
