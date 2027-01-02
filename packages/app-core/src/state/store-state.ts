@@ -108,6 +108,8 @@ export interface AppState {
   /** Newest first; the home screen falls back to these when Favorites is empty. */
   recentWorkspaces: WorkspaceShortcut[]
   archivedSessionIds: string[]
+  activeCatalogPartial?: boolean
+  archivedCatalogPartial?: boolean
   archivedSessionsLoading: boolean
   pinnedSessionIds: string[]
   sessions: RemoteSession[]
@@ -206,6 +208,7 @@ export interface AppState {
   refreshWorkspaces(backend?: AgentBackend): Promise<void>
   refreshSessionStatus(): Promise<void>
   syncHarnessCatalog(): Promise<void>
+  loadWorkspaceSessions(workspaceId: string, filter: 'active' | 'archived' | 'all'): Promise<void>
   loadArchivedSessions(): Promise<void>
   refreshConnectionNetworkDetails(): Promise<void>
   resumeConnection(reason?: 'route-change' | 'network-restored' | 'foreground', networkType?: ProbeNetwork): Promise<void>
@@ -291,7 +294,7 @@ export function selectCustomAcpBackends(state: Pick<AppState, 'customAcpBackends
 
 export function initialData(): Pick<AppState,
   'config' | 'account' | 'devices' | 'selectedDevice' | 'connection' | 'hostDescriptor' | 'agentsOnly' | 'hostSessionEvents' | 'hostWorkspaceGit' | 'hostWorkspaceGitTurns' | 'hostUsageQuota' | 'acpMessageForkSupported' | 'codexAvailable' | 'cursorAvailable' | 'antigravityAvailable' | 'piAvailable' | 'opencodeAvailable' | 'opencodeArchiveSupported' | 'claudeAvailable' | 'hermesAvailable' | 'kimiAvailable' | 'copilotAvailable' | 'customAcpBackends' | 'workspaceCatalog' | 'workspaces' |
-  'favoriteWorkspaces' | 'recentWorkspaces' | 'archivedSessionIds' | 'archivedSessionsLoading' | 'pinnedSessionIds' | 'sessions' | 'selectedSession' | 'codexReadySessionId' | 'currentWorkSessionIds' | 'messages' | 'sessionModels' | 'modelSelecting' | 'permissionSelecting' | 'agentPresetOptions' | 'agentPresetLoading' | 'agentPresetSelecting' | 'agentTeamToggling' |
+  'favoriteWorkspaces' | 'recentWorkspaces' | 'archivedSessionIds' | 'activeCatalogPartial' | 'archivedCatalogPartial' | 'archivedSessionsLoading' | 'pinnedSessionIds' | 'sessions' | 'selectedSession' | 'codexReadySessionId' | 'currentWorkSessionIds' | 'messages' | 'sessionModels' | 'modelSelecting' | 'permissionSelecting' | 'agentPresetOptions' | 'agentPresetLoading' | 'agentPresetSelecting' | 'agentTeamToggling' |
   'acpReadOnlySessionId' | 'historyHasMore' | 'historyTurnIncomplete' | 'historyLoadingOlder' | 'oldestLoadedSeq' | 'transportPreference' | 'authPhase' | 'refreshing' | 'busyAction' | 'error' |
   'connectionProbeOrder' | 'connectionNetworkDetails' | 'reauthRequired' | 'feedbackBySession' | 'pendingHarnessCommand' | 'commandResult' | 'sessionLifecycles' | 'sessionProjectionSeqs' | 'harnessTimeline'> {
   return {
@@ -325,6 +328,8 @@ export function initialData(): Pick<AppState,
     favoriteWorkspaces: [],
     recentWorkspaces: [],
     archivedSessionIds: [],
+    activeCatalogPartial: false,
+    archivedCatalogPartial: false,
     archivedSessionsLoading: false,
     pinnedSessionIds: [],
     sessions: [],

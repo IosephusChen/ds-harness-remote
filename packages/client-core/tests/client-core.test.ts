@@ -3062,6 +3062,60 @@ describe('HarnessAlphaClient live session events and control changes', () => {
     }
   })
 
+  it('keeps older workspace summaries and blank markers beyond the global 2048-row page', async () => {
+    const first = Array.from({ length: 2048 }, (_, i) => ({ sessionId: String(i), updatedAt: i + 4, running: false, blank: false }))
+    const older = [1, 2, 3].map(i => ({ sessionId: 'old-' + i, updatedAt: i, running: false, blank: i !== 1 }))
+    const rpc = vi.fn().mockResolvedValueOnce({ ok: true, value: { items: first, truncated: true, nextCursor: 'older' } })
+      .mockResolvedValueOnce({ ok: true, value: { items: older, truncated: false } })
+    const client = new HarnessAlphaClient({ rpc } as unknown as RemoteClientCore, {
+      paginateSessionList: true,
+      capabilities: ['harness.remote.v3', 'remote.session.list.archive-filter.v1', 'remote.session.list.scope.v1', 'remote.session.list.pagination.v1'],
+    })
+    const rows = await client.sessionList()
+    expect(rows).toHaveLength(2051)
+    expect(rows.slice(2048)).toEqual(older)
+    expect(client.sessionListIncomplete()).toBe(false)
+  })
+
+  it('restarts a stale mobile catalog once and shares only the replacement result', async () => {
+    const page = (id: string, nextCursor?: string) => ({ ok: true, value: {
+      items: [{ sessionId: id, updatedAt: 1, running: false, blank: false }], truncated: true, nextCursor,
+    } })
+    const rpc = vi.fn().mockResolvedValueOnce(page('discard', 'stale'))
+      .mockRejectedValueOnce(new RemoteGatewayError('INVALID_MESSAGE', 'stale'))
+      .mockResolvedValueOnce(page('new', 'next')).mockResolvedValueOnce(page('old'))
+    const client = new HarnessAlphaClient({ rpc } as unknown as RemoteClientCore, {
+      paginateSessionList: true,
+      capabilities: ['harness.remote.v3', 'remote.session.list.archive-filter.v1', 'remote.session.list.scope.v1', 'remote.session.list.pagination.v1'],
+    })
+    const list = () => client.sessionList({ archivedFilter: 'archived' })
+    const [rows, joined] = await Promise.all([list(), list()])
+    expect(rows.map(row => row.sessionId)).toEqual(['new', 'old'])
+    expect(joined).toEqual(rows)
+    expect(client.sessionListIncomplete('archived')).toBe(true)
+    expect(client.sessionListIncomplete()).toBe(false)
+    expect(rpc.mock.calls.map(call => call[1].payload.args._request.cursor)).toEqual([undefined, 'stale', undefined, 'next'])
+    expect(rpc.mock.calls.every(call => call[1].archivedFilter === 'archived')).toBe(true)
+  })
+
+  it('keeps the legacy mobile request when scope is unavailable', async () => {
+    const rpc = vi.fn().mockResolvedValue({ ok: true, value: { items: [] } })
+    const client = new HarnessAlphaClient({ rpc } as unknown as RemoteClientCore, { paginateSessionList: true })
+    await expect(client.sessionList()).resolves.toEqual([])
+    expect(rpc.mock.calls[0]?.[1]).not.toHaveProperty('sessionListScope')
+  })
+
+  it('bounds mobile reads even with an endless sequence of distinct cursors', async () => {
+    let offset = 0
+    const client = new HarnessAlphaClient({} as RemoteClientCore)
+    const read = vi.spyOn(client, 'scopedSessionList').mockImplementation(async () => ({
+      items: [], truncated: true, nextCursor: String(++offset),
+    }))
+    await expect(client.readSessionPages('project')).resolves.toEqual({ items: [], truncated: true })
+    expect(read).toHaveBeenCalledTimes(16)
+    expect(read).toHaveBeenLastCalledWith({ workspaceId: 'project', cursor: '15' }, 'active')
+  })
+
   it('negotiates session/list paging and sends opaque cursors only in the native request slot', async () => {
     const items = [{ sessionId: 'older', updatedAt: 1, running: false, blank: false }]
     const rpc = vi.fn()

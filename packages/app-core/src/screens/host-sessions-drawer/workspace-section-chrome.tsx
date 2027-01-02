@@ -11,7 +11,7 @@ import type { DrawerStyles } from './types'
 export interface WorkspaceSectionHeaderProps {
   sectionId: string
   title: string
-  total: number
+  total: number | string
   expanded: boolean
   hasItems: boolean
   depth: number
@@ -19,7 +19,7 @@ export interface WorkspaceSectionHeaderProps {
   language: string
   styles: DrawerStyles
   colors: ThemeColors
-  onToggle: (sectionId: string) => void
+  onToggle: (sectionId: string, workspace: WorkspaceView | undefined, opening: boolean) => void
   onLongPress: (workspace: WorkspaceView) => void
   onCreateSession: (workspace: WorkspaceView) => void
 }
@@ -43,7 +43,7 @@ export const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
     <Pressable
       accessibilityRole="button"
       accessibilityHint={workspace ? strings.workspaces.options : undefined}
-      onPress={() => onToggle(sectionId)}
+      onPress={() => onToggle(sectionId, workspace, !expanded)}
       onLongPress={() => {
         if (workspace) onLongPress(workspace)
       }}
@@ -61,7 +61,7 @@ export const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
         <Text style={styles.workspaceRowTitle} numberOfLines={1}>
           {title}
         </Text>
-        {total > 0 && (
+        {total !== 0 && (
           <Text style={styles.workspaceCountText}>{total}</Text>
         )}
       </View>

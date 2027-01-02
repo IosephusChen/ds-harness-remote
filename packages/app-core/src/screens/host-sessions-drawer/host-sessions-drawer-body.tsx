@@ -493,9 +493,29 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     setMenuSession(item)
   }, [setMenuSession])
 
-  const handleToggleWorkspace = useCallback((sectionId: string) => {
+  const partial = backend === 'harness' && (
+    (prefs.filterMode !== 'archivedOnly' && store.activePartial)
+    || (prefs.filterMode !== 'hideArchived' && store.archivedPartial)
+  )
+  const incompleteWorkspaces = useMemo(() => {
+    const ids = new Set<string>()
+    if (!partial) return ids
+    const known = new Set(store.sessions.filter(row => (row.backend ?? 'harness') === 'harness').map(row => row.sessionId))
+    for (const workspace of store.backendWorkspaces) {
+      if (workspace.sessionIds.some(id => {
+        if (known.has(id)) return false
+        return store.archivedSet.has(id) ? prefs.filterMode !== 'hideArchived' : prefs.filterMode !== 'archivedOnly'
+      })) ids.add(workspace.workspaceId)
+    }
+    return ids
+  }, [partial, store.sessions, store.backendWorkspaces, store.archivedSet, prefs.filterMode])
+  const handleToggleWorkspace = useCallback((sectionId: string, workspace: WorkspaceView | undefined, opening: boolean) => {
+    if (opening && workspace && incompleteWorkspaces.has(workspace.workspaceId)) {
+      const filter = prefs.filterMode === 'archivedOnly' ? 'archived' : prefs.filterMode === 'all' ? 'all' : 'active'
+      void useAppStore.getState().loadWorkspaceSessions(workspace.workspaceId, filter)
+    }
     actionCallbacksRef.current.toggleWorkspace(sectionId)
-  }, [])
+  }, [incompleteWorkspaces, prefs.filterMode])
 
   const handleWorkspaceLongPress = useCallback((workspace: WorkspaceView) => {
     triggerLightHaptic()
@@ -609,11 +629,12 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       const matchedWorkspace = section.workspaceId && section.workspaceId !== 'default'
         ? store.backendWorkspaceById.get(section.workspaceId)
         : undefined
+      const incomplete = matchedWorkspace ? incompleteWorkspaces.has(matchedWorkspace.workspaceId) : partial && section.workspaceId === 'default'
       return (
         <WorkspaceSectionHeader
           sectionId={section.id}
           title={section.title}
-          total={section.total}
+          total={incomplete ? (section.total ? `≥${section.total}` : '…') : section.total}
           expanded={section.expanded}
           hasItems={section.expanded && section.data.length > 0}
           depth={section.depth ?? 0}
@@ -627,7 +648,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         />
       )
     },
-    [prefs.groupBy, store.backendWorkspaceById, store.language, styles, colors, handleToggleWorkspace, handleWorkspaceLongPress, handleWorkspaceCreateSession],
+    [partial, incompleteWorkspaces, prefs.groupBy, store.backendWorkspaceById, store.language, styles, colors, handleToggleWorkspace, handleWorkspaceLongPress, handleWorkspaceCreateSession],
   )
 
   const renderSectionFooter = useCallback(

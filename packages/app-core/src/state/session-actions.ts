@@ -125,7 +125,7 @@ export { acpClientForBackend, hasAcpBackendFor }
 
 /** Session actions use the store's single connection/session runtime. */
 export function createSessionActions({ get, set, runtime }: SessionAccess): Pick<AppState,
-  'refreshSessionStatus' | 'syncHarnessCatalog' | 'loadArchivedSessions' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'loadSessionHandoffItems' | 'handoffSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'setAgentTeamEnabled' | 'loadOlderHistory'> {
+  'refreshSessionStatus' | 'syncHarnessCatalog' | 'loadWorkspaceSessions' | 'loadArchivedSessions' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'loadSessionHandoffItems' | 'handoffSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'setAgentTeamEnabled' | 'loadOlderHistory'> {
   let modelSelectToken = 0
   let permissionSelectToken = 0
   let agentPresetLoadToken = 0
@@ -351,6 +351,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         }
       }
       set(currentState => ({
+        activeCatalogPartial: proxy.sessionListIncomplete?.() ?? false,
         sessions: mergeHarnessActiveSessions(
           currentState.sessions,
           sessions,
@@ -380,12 +381,16 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     async refreshSessionStatus() {
       if (get().connection.phase !== 'connected') return
       try {
-        const rows = await runtime.connection.requireProxy().sessionList()
+        const generation = runtime.connectionGeneration
+        const proxy = runtime.connection.requireProxy()
+        const rows = await proxy.sessionList()
+        if (generation !== runtime.connectionGeneration || runtime.connection.requireProxy() !== proxy) return
+        const byId = new Map(rows.map(row => [row.sessionId, row]))
         set(state => {
           const known = new Set(state.sessions.map(item => item.sessionId))
           const marks: typeof state.sessionLifecycles = { ...state.sessionLifecycles }
           for (const row of state.sessions) {
-            const fresh = rows.find(item => item.sessionId === row.sessionId)
+            const fresh = byId.get(row.sessionId)
             if (fresh === undefined) continue
             const entry = marks[row.sessionId]
             const wasRunning = entry?.running ?? row.running
@@ -404,7 +409,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           }
           let changed = false
           const updated = state.sessions.map(row => {
-            const fresh = rows.find(item => item.sessionId === row.sessionId)
+            const fresh = byId.get(row.sessionId)
             if (fresh === undefined || (fresh.running === row.running && fresh.updatedAt === row.updatedAt)) return row
             changed = true
             return { ...row, running: fresh.running, updatedAt: fresh.updatedAt }
@@ -487,6 +492,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           return {
             sessionLifecycles: marks,
             workspaces: [...nonHarnessWorkspaces, ...workspaces.items],
+            activeCatalogPartial: proxy.sessionListIncomplete?.() ?? false,
             sessions: mergeHarnessActiveSessions(
               state.sessions,
               rows,
@@ -499,6 +505,29 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         })
         persistCatalogState()
       } catch { /* background catalog sync is best-effort */ }
+    },
+
+    async loadWorkspaceSessions(workspaceId, filter) {
+      const state = get()
+      if (state.connection.phase !== 'connected' || workspaceId === 'default') return
+      const workspace = state.workspaces.find(ws => isHarnessBackend(ws.backend) && ws.workspaceId === workspaceId)
+      if (!workspace) return
+      const generation = runtime.connectionGeneration
+      const version = catalogMutationVersion(runtime.connection, 'harness')
+      try {
+        const proxy = runtime.connection.requireProxy()
+        if (!proxy.supportsSessionListScope?.()) return
+        const { items } = await proxy.readSessionPages(workspaceId, filter)
+        const current = get()
+        if (generation !== runtime.connectionGeneration || current.connection.phase !== 'connected'
+          || runtime.connection.requireProxy() !== proxy || version !== catalogMutationVersion(runtime.connection, 'harness')
+          || !current.workspaces.includes(workspace)) return
+        // Supplement missing summaries only. Never replace newer live rows or another backend.
+        const known = new Set(current.sessions.map(row => row.sessionId))
+        const members = new Set(workspace.sessionIds)
+        const added = items.filter(row => members.has(row.sessionId) && !known.has(row.sessionId))
+        if (added.length) set({ sessions: [...current.sessions, ...added] })
+      } catch { /* Keep the partial count and allow another expansion to retry. */ }
     },
 
     async loadArchivedSessions() {
@@ -542,6 +571,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           runtime.archivedSessionsLoadedGeneration = generation
           runtime.archivedSessionsLoadedSignature = signature
           set(state => ({
+            archivedCatalogPartial: proxy.sessionListIncomplete?.('archived') ?? false,
             sessions: mergeHarnessArchivedSessions(state.sessions, archivedRows, state.archivedSessionIds ?? []),
             archivedSessionsLoading: false,
           }))
@@ -1864,6 +1894,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const archivedSet = new Set(workspaceList.archivedSessionIds ?? [])
           const currentPinned = state.pinnedSessionIds ?? []
           return {
+            activeCatalogPartial: proxy.sessionListIncomplete?.() ?? false,
             sessions: mergeHarnessActiveSessions(
               state.sessions ?? [],
               sessions,
